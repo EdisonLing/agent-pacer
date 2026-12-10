@@ -1,0 +1,21 @@
+# Rust build & editor artifacts
+target/
+**/*.rs.bk
+
+# Secrets, environment, and local runtime state
+.env
+.env.*
+state.json
+state.lock
+*.log
+captures/
+raw/
+
+# Raw session logs (allow synthetic fixtures only)
+*.jsonl
+!tests/fixtures/
+!tests/fixtures/**/*.jsonl
+
+# OS metadata
+.DS_Store
+Thumbs.db

@@ -1,0 +1,62 @@
+{
+  "conversation_id": "00000000-0000-4000-8000-000000000301",
+  "status": "SUCCESS",
+  "response": "Gemini Models\tWeekly Limit Remaining\t58%\t2026-12-12T20:14:55Z\nGemini Models\tFive Hour Limit Remaining\t82%\t2026-12-11T01:14:55Z\nClaude and GPT models\tWeekly Limit Remaining\t100%\t\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t\n",
+  "duration_seconds": 0,
+  "num_turns": 0,
+  "usage": {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "thinking_tokens": 0,
+    "cache_read_tokens": 0,
+    "total_tokens": 0
+  },
+  "command": {
+    "name": "usage",
+    "data": {
+      "description": "Within each group, models share a weekly limit and a 5-hour limit.",
+      "groups": [
+        {
+          "name": "Gemini Models",
+          "description": "Synthetic Gemini model group",
+          "buckets": [
+            {
+              "id": "gemini-weekly",
+              "name": "Weekly Limit Remaining",
+              "description": "Synthetic weekly usage description",
+              "window": "weekly",
+              "remaining_fraction": 0.58,
+              "reset_time": "2026-12-12T20:14:55Z"
+            },
+            {
+              "id": "gemini-5h",
+              "name": "Five Hour Limit Remaining",
+              "description": "Synthetic 5h usage description",
+              "window": "5h",
+              "remaining_fraction": 0.82,
+              "reset_time": "2026-12-11T01:14:55Z"
+            }
+          ]
+        },
+        {
+          "name": "Claude and GPT models",
+          "description": "Synthetic third-party model group",
+          "buckets": [
+            {
+              "id": "3p-weekly",
+              "name": "Weekly Limit Remaining",
+              "window": "weekly",
+              "remaining_fraction": 1
+            },
+            {
+              "id": "3p-5h",
+              "name": "Five Hour Limit Remaining",
+              "window": "5h",
+              "remaining_fraction": 1
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "cwd": "<path>/sample-project",
+  "session_id": "00000000-0000-4000-8000-000000000302",
+  "conversation_id": "00000000-0000-4000-8000-000000000302",
+  "transcript_path": "<path>/.gemini/antigravity/brain/00000000-0000-4000-8000-000000000302/transcript.jsonl",
+  "model": {
+    "id": "Gemini 4",
+    "display_name": "Gemini 4"
+  },
+  "workspace": {
+    "current_dir": "<path>/sample-project",
+    "project_dir": "<path>/sample-project"
+  },
+  "version": "1.5.28",
+  "product": "antigravity",
+  "quota": {
+    "gemini-weekly": {
+      "remaining_fraction": 0.58,
+      "reset_time": "2026-12-12T20:14:55Z",
+      "reset_in_seconds": 165595
+    },
+    "gemini-5h": {
+      "remaining_fraction": 0.82,
+      "reset_time": "2026-12-11T01:14:55Z",
+      "reset_in_seconds": 10795
+    }
+  },
+  "agent_state": "idle",
+  "plan_tier": "Pro",
+  "email": "developer@example.com",
+  "terminal_width": 120
+}

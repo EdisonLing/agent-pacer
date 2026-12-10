@@ -1,0 +1,27 @@
+{
+  "cwd": "<path>/sample-project",
+  "session_id": "00000000-0000-4000-8000-000000000101",
+  "transcript_path": "<path>/.claude/projects/sample/00000000-0000-4000-8000-000000000101.jsonl",
+  "model": {
+    "id": "claude-sonnet",
+    "display_name": "Sonnet"
+  },
+  "workspace": {
+    "current_dir": "<path>/sample-project",
+    "project_dir": "<path>/sample-project"
+  },
+  "version": "2.1.345",
+  "context_window": {
+    "used_percentage": 18.5
+  },
+  "rate_limits": {
+    "five_hour": {
+      "used_percentage": 24,
+      "resets_at": 1796954400
+    },
+    "seven_day": {
+      "used_percentage": 61.5,
+      "resets_at": 1797271200
+    }
+  }
+}

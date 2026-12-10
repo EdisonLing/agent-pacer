@@ -1,0 +1,13 @@
+[package]
+name = "agentpacer-tray"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Native frameless tray popover application for AgentPacer"
+
+[[bin]]
+name = "agentpacer-tray"
+path = "src/main.rs"
+
+[dependencies]
+agentpacer-server = { path = "../agentpacer-server" }

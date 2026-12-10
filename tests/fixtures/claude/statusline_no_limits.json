@@ -1,0 +1,17 @@
+{
+  "cwd": "<path>/sample-project",
+  "session_id": "00000000-0000-4000-8000-000000000102",
+  "transcript_path": "<path>/.claude/projects/sample/00000000-0000-4000-8000-000000000102.jsonl",
+  "model": {
+    "id": "claude-sonnet",
+    "display_name": "Sonnet"
+  },
+  "workspace": {
+    "current_dir": "<path>/sample-project",
+    "project_dir": "<path>/sample-project"
+  },
+  "version": "2.1.345",
+  "context_window": {
+    "used_percentage": 0
+  }
+}

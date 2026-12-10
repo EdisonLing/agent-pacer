@@ -1,0 +1,93 @@
+//! Normalized `v1` telemetry schema for AgentPacer.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+/// Current normalized report schema version.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// Supported v1 AI coding agent providers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderId {
+    Claude,
+    Codex,
+    Agy,
+}
+
+impl std::fmt::Display for ProviderId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Claude => f.write_str("claude"),
+            Self::Codex => f.write_str("codex"),
+            Self::Agy => f.write_str("agy"),
+        }
+    }
+}
+
+/// High-level availability status for a provider adapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderStatus {
+    Ok,
+    Degraded,
+    Unavailable,
+    Error,
+}
+
+/// Freshness state of a provider's latest observation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Freshness {
+    Live,
+    Recent,
+    Stale,
+    ResetPassed,
+    Unavailable,
+}
+
+/// Telemetry source that produced the latest snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TelemetrySource {
+    Statusline,
+    SessionLog,
+    Rpc,
+    CliJson,
+    CliPty,
+}
+
+/// Normalized quota window entry inside a provider report.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuotaWindow {
+    pub name: String,
+    pub model_group: Option<String>,
+    pub window_minutes: Option<u32>,
+    pub used_pct: f64,
+    pub remaining_pct: f64,
+    pub resets_at: Option<DateTime<Utc>>,
+    pub resets_in_seconds: Option<i64>,
+    pub resets_in_human: Option<String>,
+    pub reset_passed: bool,
+}
+
+/// Normalized quota snapshot for a single provider.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderReport {
+    pub provider: ProviderId,
+    pub status: ProviderStatus,
+    pub freshness: Freshness,
+    pub source: Option<TelemetrySource>,
+    pub observed_at: Option<DateTime<Utc>>,
+    pub stale_seconds: Option<i64>,
+    pub windows: Vec<QuotaWindow>,
+    pub error: Option<String>,
+}
+
+/// Top-level normalized `v1` usage report returned by the CLI and HTTP API.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsageReport {
+    pub schema_version: u32,
+    pub generated_at: DateTime<Utc>,
+    pub providers: Vec<ProviderReport>,
+}

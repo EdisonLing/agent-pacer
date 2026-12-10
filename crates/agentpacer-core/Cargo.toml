@@ -1,0 +1,13 @@
+[package]
+name = "agentpacer-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Normalized schema, timing utilities, state store, and provider adapters for AgentPacer"
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

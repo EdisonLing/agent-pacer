@@ -1,0 +1,27 @@
+[Screen Reader Mode: on via flag]
+you: /usage
+Settings  Status   Config  Usage (selected)  Stats
+Usage tab
+Session
+Estimated cost: $0.0000
+Total duration (API): 0s
+Total duration (wall): 3s
+Total code changes: 0 lines added, 0 lines removed
+Usage: 0 input, 0 output, 0 cache read, 0 cache write
+Current session
+21% used
+Resets 9:30pm (America/New_York)
+Current week (all models)
+58% used
+Resets Dec 14, 2pm (America/New_York)
+Refreshing usage…
+←/→ to switch · esc to close
+Current session
+24% used
+Resets 9:30pm (America/New_York)
+Current week (all models)
+61% used
+Resets Dec 14, 2pm (America/New_York)
+Usage credits
+Usage credits are off · /usage-credits to turn them on
+←/→ to switch · esc to close

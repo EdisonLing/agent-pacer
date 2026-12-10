@@ -1,0 +1,9 @@
+[package]
+name = "agentpacer-server"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Loopback HTTP/SSE service and refresh cooldown manager for AgentPacer"
+
+[dependencies]
+agentpacer-core = { path = "../agentpacer-core" }
