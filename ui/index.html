@@ -13,10 +13,20 @@
           <span class="dot" id="sse-dot" title="Passive event stream"></span>
           <h1>AgentPacer</h1>
         </div>
-        <button id="refresh-btn" class="refresh-btn" type="button" title="Refresh active quotas">
-          <span class="spinner" aria-hidden="true"></span>
-          <span class="btn-label">Refresh</span>
-        </button>
+        <div class="topbar-actions">
+          <button
+            id="overlay-btn"
+            class="action-btn"
+            type="button"
+            title="Lock as translucent click-through overlay"
+          >
+            Overlay
+          </button>
+          <button id="refresh-btn" class="refresh-btn" type="button" title="Refresh active quotas">
+            <span class="spinner" aria-hidden="true"></span>
+            <span class="btn-label">Refresh</span>
+          </button>
+        </div>
       </header>
 
       <div id="status-banner" class="banner hidden"></div>

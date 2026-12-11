@@ -16,6 +16,7 @@
   let agyThirdPartyExpanded = false;
 
   const providersEl = document.getElementById("providers");
+  const overlayBtn = document.getElementById("overlay-btn");
   const refreshBtn = document.getElementById("refresh-btn");
   const btnLabel = refreshBtn.querySelector(".btn-label");
   const bannerEl = document.getElementById("status-banner");
@@ -314,10 +315,22 @@
     connectSse();
     void fetchLive();
 
+    overlayBtn.addEventListener("click", () => {
+      const invoke = window.__TAURI__?.core?.invoke;
+      if (invoke) {
+        void invoke("set_overlay_mode", { enabled: true });
+      }
+    });
+
     refreshBtn.addEventListener("click", () => void triggerForceRefresh());
 
     const listen = window.__TAURI__?.event?.listen;
     if (listen) {
+      await listen("overlay-changed", (evt) => {
+        const active = Boolean(evt.payload);
+        document.documentElement.classList.toggle("overlay-mode", active);
+        document.body.classList.toggle("overlay-mode", active);
+      });
       await listen("tray-opened", async () => {
         await fetchCached();
         void fetchLive();

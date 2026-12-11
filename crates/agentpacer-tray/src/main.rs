@@ -3,6 +3,8 @@
 
 use std::collections::HashSet;
 use std::net::TcpListener;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use agentpacer_core::config::AppConfig;
@@ -12,16 +14,27 @@ use agentpacer_core::store::StateStore;
 use agentpacer_server::{ServerConfig, serve};
 use chrono::Utc;
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 
 struct TrayPort(u16);
 
+#[derive(Default)]
+struct OverlayState {
+    enabled: AtomicBool,
+    menu_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+}
+
 #[tauri::command]
 fn server_base_url(port: tauri::State<'_, TrayPort>) -> String {
     format!("http://127.0.0.1:{}", port.0)
+}
+
+#[tauri::command]
+fn set_overlay_mode(app: tauri::AppHandle, enabled: bool) {
+    apply_overlay_mode(&app, enabled);
 }
 
 fn parse_port_arg(default_port: u16) -> u16 {
@@ -65,17 +78,30 @@ fn main() {
 
     tauri::Builder::default()
         .manage(TrayPort(port))
+        .manage(OverlayState::default())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_main_window(app, false);
+            let state = app.state::<OverlayState>();
+            if state.enabled.load(Ordering::SeqCst) {
+                apply_overlay_mode(app, false);
+            } else {
+                show_main_window(app, false);
+            }
         }))
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![server_base_url])
+        .invoke_handler(tauri::generate_handler![server_base_url, set_overlay_mode])
         .setup(move |app| {
             let open_item = MenuItem::with_id(app, "open", "Open AgentPacer", true, None::<&str>)?;
+            let overlay_item =
+                CheckMenuItem::with_id(app, "overlay", "Overlay Mode", true, false, None::<&str>)?;
             let refresh_item =
                 MenuItem::with_id(app, "refresh", "Refresh Now", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_item, &refresh_item, &quit_item])?;
+            let menu =
+                Menu::with_items(app, &[&open_item, &overlay_item, &refresh_item, &quit_item])?;
+
+            if let Ok(mut guard) = app.state::<OverlayState>().menu_item.lock() {
+                *guard = Some(overlay_item);
+            }
 
             let icon = Image::from_bytes(include_bytes!("../icons/icon.png"))?;
 
@@ -90,8 +116,26 @@ fn main() {
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
-                    "open" => show_main_window(app, false),
-                    "refresh" => show_main_window(app, true),
+                    "open" => {
+                        let is_overlay = app.state::<OverlayState>().enabled.load(Ordering::SeqCst);
+                        if is_overlay {
+                            apply_overlay_mode(app, false);
+                        } else {
+                            show_main_window(app, false);
+                        }
+                    }
+                    "overlay" => {
+                        let next = !app.state::<OverlayState>().enabled.load(Ordering::SeqCst);
+                        apply_overlay_mode(app, next);
+                    }
+                    "refresh" => {
+                        let is_overlay = app.state::<OverlayState>().enabled.load(Ordering::SeqCst);
+                        if is_overlay {
+                            let _ = app.emit("tray-force-refresh", ());
+                        } else {
+                            show_main_window(app, true);
+                        }
+                    }
                     "quit" => {
                         if let Some(win) = app.get_webview_window("main") {
                             let _ = win.destroy();
@@ -108,7 +152,12 @@ fn main() {
                         ..
                     } = event
                     {
-                        show_main_window(app, false);
+                        let is_overlay = app.state::<OverlayState>().enabled.load(Ordering::SeqCst);
+                        if is_overlay {
+                            apply_overlay_mode(app, false);
+                        } else {
+                            show_main_window(app, false);
+                        }
                     }
                 })
                 .build(app)?;
@@ -143,6 +192,44 @@ fn show_main_window(app: &tauri::AppHandle, force_refresh: bool) {
     } else if was_hidden {
         let _ = app.emit("tray-opened", ());
     }
+}
+
+fn apply_overlay_mode(app: &tauri::AppHandle, enabled: bool) {
+    let state = app.state::<OverlayState>();
+    state.enabled.store(enabled, Ordering::SeqCst);
+    if let Ok(guard) = state.menu_item.lock()
+        && let Some(item) = guard.as_ref()
+    {
+        let _ = item.set_checked(enabled);
+    }
+
+    if let Some(win) = app.get_webview_window("main") {
+        if enabled {
+            let was_hidden =
+                !win.is_visible().unwrap_or(false) || win.is_minimized().unwrap_or(false);
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_decorations(false);
+            let _ = win.set_shadow(false);
+            let _ = win.set_always_on_top(true);
+            let _ = win.set_skip_taskbar(true);
+            let _ = win.set_ignore_cursor_events(true);
+            if was_hidden {
+                let _ = app.emit("tray-opened", ());
+            }
+        } else {
+            let _ = win.set_ignore_cursor_events(false);
+            let _ = win.set_always_on_top(false);
+            let _ = win.set_skip_taskbar(false);
+            let _ = win.set_decorations(true);
+            let _ = win.set_shadow(true);
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+    }
+
+    let _ = app.emit("overlay-changed", enabled);
 }
 
 /// Purely local-timer loop (zero CLI or vendor network calls): refreshes the countdown-first
