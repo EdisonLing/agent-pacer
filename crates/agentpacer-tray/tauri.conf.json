@@ -10,14 +10,17 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "label": "popover",
+        "label": "main",
         "title": "AgentPacer",
-        "width": 360,
-        "height": 460,
-        "decorations": false,
-        "resizable": false,
-        "skipTaskbar": true,
-        "alwaysOnTop": true,
+        "width": 440,
+        "height": 580,
+        "minWidth": 360,
+        "minHeight": 420,
+        "center": true,
+        "decorations": true,
+        "resizable": true,
+        "skipTaskbar": false,
+        "alwaysOnTop": false,
         "visible": false
       }
     ],

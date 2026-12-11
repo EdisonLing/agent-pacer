@@ -1,4 +1,4 @@
-//! Native frameless Tauri 2 tray popover hosting the local AgentPacer loopback service.
+//! Native Tauri 2 system tray app opening a standalone AgentPacer window (close-to-tray).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::collections::HashSet;
@@ -16,20 +16,12 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
-use tauri_plugin_positioner::{Position, WindowExt};
 
 struct TrayPort(u16);
 
 #[tauri::command]
 fn server_base_url(port: tauri::State<'_, TrayPort>) -> String {
     format!("http://127.0.0.1:{}", port.0)
-}
-
-#[tauri::command]
-fn hide_popover(app: tauri::AppHandle) {
-    if let Some(win) = app.get_webview_window("popover") {
-        let _ = win.hide();
-    }
 }
 
 fn parse_port_arg(default_port: u16) -> u16 {
@@ -74,11 +66,10 @@ fn main() {
     tauri::Builder::default()
         .manage(TrayPort(port))
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_popover(app, false);
+            show_main_window(app, false);
         }))
-        .plugin(tauri_plugin_positioner::init())
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![server_base_url, hide_popover])
+        .invoke_handler(tauri::generate_handler![server_base_url])
         .setup(move |app| {
             let open_item = MenuItem::with_id(app, "open", "Open AgentPacer", true, None::<&str>)?;
             let refresh_item =
@@ -99,10 +90,10 @@ fn main() {
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
-                    "open" => show_popover(app, false),
-                    "refresh" => show_popover(app, true),
+                    "open" => show_main_window(app, false),
+                    "refresh" => show_main_window(app, true),
                     "quit" => {
-                        if let Some(win) = app.get_webview_window("popover") {
+                        if let Some(win) = app.get_webview_window("main") {
                             let _ = win.destroy();
                         }
                         app.exit(0);
@@ -111,22 +102,22 @@ fn main() {
                 })
                 .on_tray_icon_event(|tray, event| {
                     let app = tray.app_handle();
-                    tauri_plugin_positioner::on_tray_event(app, &event);
                     if let TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
                         ..
                     } = event
                     {
-                        toggle_popover(app);
+                        show_main_window(app, false);
                     }
                 })
                 .build(app)?;
 
-            if let Some(win) = app.get_webview_window("popover") {
+            if let Some(win) = app.get_webview_window("main") {
                 let win_clone = win.clone();
                 win.on_window_event(move |event| {
-                    if let WindowEvent::Focused(false) = event {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
                         let _ = win_clone.hide();
                     }
                 });
@@ -139,32 +130,19 @@ fn main() {
         .expect("error while running AgentPacer tray");
 }
 
-fn toggle_popover(app: &tauri::AppHandle) {
-    let Some(win) = app.get_webview_window("popover") else {
+fn show_main_window(app: &tauri::AppHandle, force_refresh: bool) {
+    let Some(win) = app.get_webview_window("main") else {
         return;
     };
-    if win.is_visible().unwrap_or(false) {
-        let _ = win.hide();
-    } else {
-        show_popover(app, false);
-    }
-}
-
-fn show_popover(app: &tauri::AppHandle, force_refresh: bool) {
-    let Some(win) = app.get_webview_window("popover") else {
-        return;
-    };
-    if win.move_window(Position::TrayCenter).is_err() {
-        let _ = win.move_window(Position::BottomRight);
-    }
+    let was_hidden = !win.is_visible().unwrap_or(false) || win.is_minimized().unwrap_or(false);
+    let _ = win.unminimize();
     let _ = win.show();
     let _ = win.set_focus();
-    let event_name = if force_refresh {
-        "tray-force-refresh"
-    } else {
-        "tray-opened"
-    };
-    let _ = app.emit(event_name, ());
+    if force_refresh {
+        let _ = app.emit("tray-force-refresh", ());
+    } else if was_hidden {
+        let _ = app.emit("tray-opened", ());
+    }
 }
 
 /// Purely local-timer loop (zero CLI or vendor network calls): refreshes the countdown-first

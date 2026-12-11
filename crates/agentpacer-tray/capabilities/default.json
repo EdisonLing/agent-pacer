@@ -1,11 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for the AgentPacer tray popover",
-  "windows": ["popover"],
+  "description": "Default capabilities for the AgentPacer desktop window",
+  "windows": ["main"],
   "permissions": [
     "core:default",
-    "notification:default",
-    "positioner:default"
+    "notification:default"
   ]
 }

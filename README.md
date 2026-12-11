@@ -24,11 +24,11 @@ agentpacer/
 │   ├── agentpacer-core/       # Normalized v1 schema, timing, store, refresh, provider adapters
 │   ├── agentpacer-server/     # Loopback axum HTTP/SSE server and file watchers
 │   ├── agentpacer-cli/        # Pure-Rust CLI entrypoint (`agentpacer`)
-│   └── agentpacer-tray/       # Native Tauri 2 frameless tray popover (`agentpacer-tray`)
+│   └── agentpacer-tray/       # Standalone tray-launched desktop app (`agentpacer-tray`)
 ├── docs/SPEC.md               # Technical specification (v0.2)
 ├── scripts/check-hygiene.py   # Secret, PII, and local-path hygiene scanner
 ├── tests/fixtures/            # Synthetic anonymized test fixtures only
-└── ui/                        # Minimal tray popup UI assets (`index.html`, `styles.css`, `app.js`)
+└── ui/                        # Minimal desktop UI assets (`index.html`, `styles.css`, `app.js`)
 ```
 
 ## Quick Start
@@ -54,7 +54,7 @@ cargo run -p agentpacer-cli -- status --json
 cargo run -p agentpacer-cli -- setup claude --dry-run
 cargo run -p agentpacer-cli -- setup agy --dry-run
 
-# Launch the native Tauri 2 tray popover + embedded loopback server
+# Launch the standalone tray-launched desktop app + embedded loopback server
 cargo run -p agentpacer-tray
 
 # Or run the headless loopback HTTP/SSE server only

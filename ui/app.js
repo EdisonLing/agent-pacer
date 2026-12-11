@@ -256,13 +256,6 @@
 
     refreshBtn.addEventListener("click", () => void triggerForceRefresh());
 
-    window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        const invoke = window.__TAURI__?.core?.invoke;
-        if (invoke) void invoke("hide_popover");
-      }
-    });
-
     const listen = window.__TAURI__?.event?.listen;
     if (listen) {
       await listen("tray-opened", async () => {

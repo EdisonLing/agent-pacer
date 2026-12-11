@@ -170,7 +170,8 @@ Because the `/v1` surface is intentionally small (4 endpoints), it is documented
 
 #### 3.3.3 Minimal Native Tray App
 - **System Tray Icon:** Lives in the Windows notification area; tooltip summarizes lowest **% remaining** and **remaining time until reset** across providers (e.g., `claude 5h 76% left (3h 45m)`), rather than a calendar day/clock timestamp.
-- **On Tray Open (Instant Paint + Live Refresh):** Immediately renders the cached snapshot (`GET /v1/usage?cached=true`) in ~0 ms and automatically kicks off a live zero-token refresh (`GET /v1/usage`, respecting the `30s` cooldown) so bars update live within ~2–4s. Displays:
+- **Standalone Window Launch & Close-to-Tray:** Left-clicking the tray icon (or selecting **Open AgentPacer**) opens/focuses a standard standalone resizable desktop window (`440×580`, with normal title bar and taskbar entry; never auto-hides on blur or refresh). Clicking the window close button (`×`) hides the window back to the system tray while keeping the background service alive; selecting **Quit** from the tray menu exits completely.
+- **On Window Open (Instant Paint + Live Refresh):** Immediately renders the cached snapshot (`GET /v1/usage?cached=true`) in ~0 ms and automatically kicks off a live zero-token refresh (`GET /v1/usage`, respecting the `30s` cooldown) so bars update live within ~2–4s. Displays:
   - Provider cards (`Claude Code`, `Codex`, `Antigravity`)
   - Remaining-capacity progress bars and **% remaining** (`76% left`) per window (`5h`, `7d`, or per-`model_group`), with `% used` and exact local clock timestamp available as secondary hover detail
   - **Remaining time until reset by default** (`Resets in 3h 45m`, `Resets in 1d 22h`), with exact local clock timestamp available only as secondary hover detail
@@ -310,7 +311,7 @@ Because the `/v1` surface is intentionally small (4 endpoints), it is documented
 - **Serialization & CLI:** `serde`, `serde_json`, `clap`, `chrono`, `chrono-tz`, `thiserror`
 - **File Watching & Locks:** `notify`, `fs2` (or `std::fs` lock equivalent)
 - **Zero-Token PTY Adapter:** `portable-pty`, `vt100` (optional screen-buffer parsing)
-- **Tray & UI Shell:** **Tauri 2** (`agentpacer-tray`) native frameless tray popover over Windows WebView2 (pre-created hidden window for `< 20 ms` open, blur-to-hide, minimal vanilla HTML/CSS/JS frontend, plus first-party Tauri plugins: `positioner`, `notification`, `autostart`, `single-instance`). The CLI (`agentpacer`) stays a separate pure-Rust binary in the Cargo workspace so `statusLine` hooks remain `~5–15 ms` with zero WebView overhead.
+- **Tray & UI Shell:** **Tauri 2** (`agentpacer-tray`) standalone tray-launched desktop window over Windows WebView2 (pre-created hidden window for instant open, close-to-tray on `×`, minimal vanilla HTML/CSS/JS frontend, plus first-party Tauri plugins: `notification`, `single-instance`). The CLI (`agentpacer`) stays a separate pure-Rust binary in the Cargo workspace so `statusLine` hooks remain `~5–15 ms` with zero WebView overhead.
 
 ### 5.2 Proposed Repository Tree
 ```text
@@ -321,7 +322,7 @@ agentpacer/
 ├── crates/
 │   ├── agentpacer-core/           # Schema, state store, provider trait, claude/codex/agy adapters
 │   ├── agentpacer-server/         # Loopback axum HTTP/SSE server, Codex watcher, cooldown manager
-│   ├── agentpacer-tray/           # Tauri 2 native frameless tray popover + loopback server host
+│   ├── agentpacer-tray/           # Tauri 2 standalone tray-launched desktop app + loopback server host
 │   └── agentpacer-cli/            # Pure-Rust CLI entrypoint (`ingest`, `status`, `refresh`, `serve`, `setup`, `doctor`)
 ├── scripts/
 │   └── check-hygiene.py           # Cross-platform secret/PII/path hygiene scanner
@@ -357,6 +358,6 @@ agentpacer/
 
 All pre-coding decisions are resolved:
 1. **Project & Binary Name:** `AgentPacer` (`agentpacer`) — standalone repository (`agent-pacer/`, `main` branch) bound to the `AgentPacer` Subspace via `superspace registry bind`.
-2. **Repo Scope & Refresh Model:** Rust backend, pure-Rust CLI, and Tauri 2 frameless tray popover (`agentpacer-tray`); `/v1` API documented directly in `README.md`; zero periodic background polling (refresh on tray open + passive capture while open + default-live `GET /v1/usage` with `?cached=true`).
+2. **Repo Scope & Refresh Model:** Rust backend, pure-Rust CLI, and Tauri 2 standalone tray-launched desktop app (`agentpacer-tray`, close-to-tray); `/v1` API documented directly in `README.md`; zero periodic background polling (refresh on window open + passive capture while open + default-live `GET /v1/usage` with `?cached=true`).
 3. **Reset & Quota Display (`v0.2`):** Remaining percentage (`% left`) and countdown-first reset display (`resets_in_human`) in taskbar/tray UI, CLI table, and API, nullable `resets_at`/`resets_in_seconds`, `window_minutes` included in `QuotaWindow`, bucket-level merge semantics, and canonical `agy` `model_group` names (`"gemini"`, `"claude_gpt"`).
 4. **Visibility & Licensing:** Public portfolio repository (All Rights Reserved — no `LICENSE` file).
