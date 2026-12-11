@@ -1,0 +1,121 @@
+//! Persistent TOML configuration (`config.toml`) for AgentPacer.
+
+use std::fs;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::CoreError;
+
+/// User configuration stored in `config.toml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub host: String,
+    pub port: u16,
+    pub cooldown_seconds: u64,
+    pub hard_floor_seconds: u64,
+    pub allowed_origins: Vec<String>,
+    pub threshold_alert_pct: f64,
+    pub reset_alerts_enabled: bool,
+    pub claude_statusline_passthrough: Option<String>,
+    pub agy_statusline_passthrough: Option<String>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1".to_string(),
+            port: 47821,
+            cooldown_seconds: 30,
+            hard_floor_seconds: 10,
+            allowed_origins: Vec::new(),
+            threshold_alert_pct: 85.0,
+            reset_alerts_enabled: true,
+            claude_statusline_passthrough: None,
+            agy_statusline_passthrough: None,
+        }
+    }
+}
+
+impl AppConfig {
+    /// Load configuration from `path`, returning [`AppConfig::default()`] if the file does not exist.
+    pub fn load_from(path: &Path) -> Result<Self, CoreError> {
+        match fs::read_to_string(path) {
+            Ok(raw) => Ok(toml::from_str(&raw)?),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(err) => Err(CoreError::Io(err)),
+        }
+    }
+
+    /// Persist configuration atomically to `path`.
+    pub fn save_to(&self, path: &Path) -> Result<(), CoreError> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+
+        let body = toml::to_string_pretty(self)?;
+        let tmp_name = format!(
+            ".{}.tmp.{}",
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("config.toml"),
+            std::process::id()
+        );
+        let tmp_path = path.with_file_name(tmp_name);
+        {
+            use std::io::Write;
+            let mut file = fs::File::create(&tmp_path)?;
+            file.write_all(body.as_bytes())?;
+            file.sync_all()?;
+        }
+        rename_with_retry(&tmp_path, path)?;
+        Ok(())
+    }
+}
+
+pub(crate) fn rename_with_retry(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
+    let mut last_err = None;
+    for attempt in 0..5 {
+        match fs::rename(src, dst) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied && attempt < 4 => {
+                last_err = Some(err);
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(err) => {
+                let _ = fs::remove_file(src);
+                return Err(err);
+            }
+        }
+    }
+    let _ = fs::remove_file(src);
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("atomic rename failed")))
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::tempdir;
+
+    use super::*;
+
+    #[test]
+    fn loads_defaults_when_missing_and_roundtrips() {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+
+        let default_cfg = AppConfig::load_from(&cfg_path).unwrap();
+        assert_eq!(default_cfg, AppConfig::default());
+
+        let custom = AppConfig {
+            port: 48000,
+            allowed_origins: vec!["http://localhost:5173".to_string()],
+            claude_statusline_passthrough: Some("echo ok".to_string()),
+            ..AppConfig::default()
+        };
+        custom.save_to(&cfg_path).unwrap();
+
+        let reloaded = AppConfig::load_from(&cfg_path).unwrap();
+        assert_eq!(reloaded, custom);
+    }
+}

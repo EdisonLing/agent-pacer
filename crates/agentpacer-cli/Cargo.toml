@@ -10,5 +10,10 @@ name = "agentpacer"
 path = "src/main.rs"
 
 [dependencies]
+agentpacer-core = { path = "../agentpacer-core" }
 agentpacer-server = { path = "../agentpacer-server" }
+chrono.workspace = true
 clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+which.workspace = true

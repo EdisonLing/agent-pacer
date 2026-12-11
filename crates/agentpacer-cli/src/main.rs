@@ -1,5 +1,7 @@
 //! Pure-Rust CLI entrypoint (`agentpacer`) for hook ingestion, status queries, and service control.
 
+mod commands;
+
 use agentpacer_server::DEFAULT_PORT;
 use clap::{Parser, Subcommand, ValueEnum};
 
@@ -15,20 +17,30 @@ struct Cli {
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
-enum ProviderArg {
+pub enum ProviderArg {
     Claude,
     Codex,
     Agy,
 }
 
+impl From<ProviderArg> for agentpacer_core::schema::ProviderId {
+    fn from(value: ProviderArg) -> Self {
+        match value {
+            ProviderArg::Claude => Self::Claude,
+            ProviderArg::Codex => Self::Codex,
+            ProviderArg::Agy => Self::Agy,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
-enum IngestProviderArg {
+pub enum IngestProviderArg {
     Claude,
     Agy,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
-enum SetupTarget {
+pub enum SetupTarget {
     Claude,
     Agy,
     Codex,
@@ -57,6 +69,8 @@ enum Commands {
         provider: Option<ProviderArg>,
         #[arg(long)]
         force: bool,
+        #[arg(long)]
+        json: bool,
     },
     /// Start the loopback HTTP/SSE server and optional native tray UI.
     Serve {
@@ -71,6 +85,8 @@ enum Commands {
         target: SetupTarget,
         #[arg(long)]
         dry_run: bool,
+        #[arg(long)]
+        uninstall: bool,
     },
     /// Check installed CLI availability, hook wiring, and emit redacted diagnostics.
     Doctor {
@@ -82,17 +98,27 @@ enum Commands {
 fn main() {
     let cli = Cli::parse();
 
-    let name = match cli.command {
-        Commands::Status { .. } => "status",
-        Commands::Ingest { .. } => "ingest",
-        Commands::Refresh { .. } => "refresh",
-        Commands::Serve { .. } => "serve",
-        Commands::Setup { .. } => "setup",
-        Commands::Doctor { .. } => "doctor",
+    let exit_code = match cli.command {
+        Commands::Ingest { provider } => {
+            commands::ingest::run(provider);
+            0
+        }
+        Commands::Status {
+            json,
+            provider,
+            refresh,
+        } => commands::status::run(json, provider.map(Into::into), refresh),
+        Commands::Setup {
+            target,
+            dry_run,
+            uninstall,
+        } => commands::setup::run(target, dry_run, uninstall),
+        Commands::Doctor { json } => commands::doctor::run(json),
+        Commands::Refresh { .. } | Commands::Serve { .. } => {
+            eprintln!("This subcommand is scheduled for Phase 2/3 per docs/SPEC.md.");
+            2
+        }
     };
 
-    eprintln!(
-        "agentpacer `{name}` is not yet implemented (scheduled for Phase 1+ per docs/SPEC.md)."
-    );
-    std::process::exit(2);
+    std::process::exit(exit_code);
 }
