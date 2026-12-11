@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::net::TcpListener;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use agentpacer_core::config::AppConfig;
@@ -24,6 +24,7 @@ struct TrayPort(u16);
 #[derive(Default)]
 struct OverlayState {
     enabled: AtomicBool,
+    generation: AtomicU64,
     menu_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
 }
 
@@ -230,6 +231,7 @@ fn show_main_window(app: &tauri::AppHandle, force_refresh: bool) {
 fn apply_overlay_mode(app: &tauri::AppHandle, enabled: bool) {
     let state = app.state::<OverlayState>();
     state.enabled.store(enabled, Ordering::SeqCst);
+    let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
     if let Ok(guard) = state.menu_item.lock()
         && let Some(item) = guard.as_ref()
     {
@@ -263,6 +265,63 @@ fn apply_overlay_mode(app: &tauri::AppHandle, enabled: bool) {
     }
 
     let _ = app.emit("overlay-changed", enabled);
+    if enabled {
+        spawn_overlay_hover_watcher(app.clone(), generation);
+    }
+}
+
+fn is_cursor_inside_rect(
+    cursor_x: f64,
+    cursor_y: f64,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+) -> bool {
+    let left = f64::from(x);
+    let top = f64::from(y);
+    let right = left + f64::from(width);
+    let bottom = top + f64::from(height);
+    cursor_x >= left && cursor_x <= right && cursor_y >= top && cursor_y <= bottom
+}
+
+/// Polls OS cursor coordinates only while click-through Overlay Mode is active so the overlay
+/// can dim when untouched and brighten cleanly on hover without capturing mouse input.
+fn spawn_overlay_hover_watcher(app: tauri::AppHandle, generation: u64) {
+    std::thread::spawn(move || {
+        let mut last_hovered: Option<bool> = None;
+        loop {
+            let state = app.state::<OverlayState>();
+            if !state.enabled.load(Ordering::SeqCst)
+                || state.generation.load(Ordering::SeqCst) != generation
+            {
+                break;
+            }
+
+            if let Some(win) = app.get_webview_window("main")
+                && let (Ok(cursor), Ok(pos), Ok(size)) = (
+                    win.cursor_position(),
+                    win.outer_position(),
+                    win.outer_size(),
+                )
+            {
+                let hovered = is_cursor_inside_rect(
+                    cursor.x,
+                    cursor.y,
+                    pos.x,
+                    pos.y,
+                    size.width,
+                    size.height,
+                );
+                if Some(hovered) != last_hovered {
+                    last_hovered = Some(hovered);
+                    let _ = app.emit("overlay-hover", hovered);
+                }
+            }
+
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
 }
 
 fn apply_ring_mode(app: &tauri::AppHandle, enabled: bool) {
@@ -403,5 +462,26 @@ fn build_tray_tooltip(report: &UsageReport) -> String {
         joined.chars().take(117).collect::<String>() + "..."
     } else {
         joined
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_cursor_inside_rect;
+
+    #[test]
+    fn cursor_rect_handles_inside_edges_outside_and_negative_coords() {
+        assert!(is_cursor_inside_rect(150.0, 200.0, 100, 100, 200, 300));
+        assert!(is_cursor_inside_rect(100.0, 100.0, 100, 100, 200, 300));
+        assert!(is_cursor_inside_rect(300.0, 400.0, 100, 100, 200, 300));
+
+        assert!(!is_cursor_inside_rect(99.5, 200.0, 100, 100, 200, 300));
+        assert!(!is_cursor_inside_rect(300.5, 200.0, 100, 100, 200, 300));
+        assert!(!is_cursor_inside_rect(150.0, 99.9, 100, 100, 200, 300));
+        assert!(!is_cursor_inside_rect(150.0, 400.1, 100, 100, 200, 300));
+
+        // Secondary monitor to the left of primary display has negative X coordinates.
+        assert!(is_cursor_inside_rect(-450.0, 120.0, -600, 50, 300, 250));
+        assert!(!is_cursor_inside_rect(-250.0, 120.0, -600, 50, 300, 250));
     }
 }

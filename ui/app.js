@@ -440,6 +440,15 @@
         const active = Boolean(evt.payload);
         document.documentElement.classList.toggle("overlay-mode", active);
         document.body.classList.toggle("overlay-mode", active);
+        if (!active) {
+          document.documentElement.classList.remove("overlay-hovered");
+          document.body.classList.remove("overlay-hovered");
+        }
+      });
+      await listen("overlay-hover", (evt) => {
+        const hovered = Boolean(evt.payload);
+        document.documentElement.classList.toggle("overlay-hovered", hovered);
+        document.body.classList.toggle("overlay-hovered", hovered);
       });
       await listen("ring-mode-changed", (evt) => {
         const active = Boolean(evt.payload);
