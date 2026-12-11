@@ -74,10 +74,10 @@ fn emit_report(report: &UsageReport, json: bool) -> i32 {
 
 pub fn print_table(report: &UsageReport) {
     println!(
-        "{:<10} {:<16} {:>7} {:>7} {:<14} {:<13} {:<11}",
-        "Provider", "Window", "Used", "Left", "Resets In", "Freshness", "Source"
+        "{:<10} {:<16} {:>8} {:<14} {:<13} {:<11}",
+        "Provider", "Window", "Left", "Resets In", "Freshness", "Source"
     );
-    println!("{}", "-".repeat(84));
+    println!("{}", "-".repeat(77));
 
     for provider in &report.providers {
         print_provider_rows(provider);
@@ -99,9 +99,8 @@ fn print_provider_rows(p: &ProviderReport) {
 
     if p.windows.is_empty() {
         println!(
-            "{:<10} {:<16} {:>7} {:>7} {:<14} {:<13} {:<11}",
+            "{:<10} {:<16} {:>8} {:<14} {:<13} {:<11}",
             p.provider.to_string(),
-            "-",
             "-",
             "-",
             "-",
@@ -118,10 +117,9 @@ fn print_provider_rows(p: &ProviderReport) {
         };
         let resets_in = w.resets_in_human.as_deref().unwrap_or("-");
         println!(
-            "{:<10} {:<16} {:>6.1}% {:>6.1}% {:<14} {:<13} {:<11}",
+            "{:<10} {:<16} {:>7.1}% {:<14} {:<13} {:<11}",
             p.provider.to_string(),
             win_label,
-            w.used_pct,
             w.remaining_pct,
             resets_in,
             freshness,

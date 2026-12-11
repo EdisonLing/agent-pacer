@@ -169,10 +169,10 @@ Because the `/v1` surface is intentionally small (4 endpoints), it is documented
 | `/v1/events` | `GET` | Server-Sent Events (`text/event-stream`) pushing updated `UsageReport` payloads whenever passive hooks, Codex logs, or live refreshes update a provider. |
 
 #### 3.3.3 Minimal Native Tray App
-- **System Tray Icon:** Lives in the Windows notification area; tooltip summarizes highest usage and **remaining time until reset** across providers (e.g., `Claude 5h: 24% (3h 45m)`), rather than a calendar day/clock timestamp.
+- **System Tray Icon:** Lives in the Windows notification area; tooltip summarizes lowest **% remaining** and **remaining time until reset** across providers (e.g., `claude 5h 76% left (3h 45m)`), rather than a calendar day/clock timestamp.
 - **On Tray Open (Instant Paint + Live Refresh):** Immediately renders the cached snapshot (`GET /v1/usage?cached=true`) in ~0 ms and automatically kicks off a live zero-token refresh (`GET /v1/usage`, respecting the `30s` cooldown) so bars update live within ~2–4s. Displays:
   - Provider cards (`Claude Code`, `Codex`, `Antigravity`)
-  - Progress bars per window (`5h`, `7d`, or per-`model_group`)
+  - Remaining-capacity progress bars and **% remaining** (`76% left`) per window (`5h`, `7d`, or per-`model_group`), with `% used` and exact local clock timestamp available as secondary hover detail
   - **Remaining time until reset by default** (`Resets in 3h 45m`, `Resets in 1d 22h`), with exact local clock timestamp available only as secondary hover detail
   - Freshness & source pill (`Observed 4m ago via statusline` or `Reset passed — refresh to verify`)
   - Manual **Refresh** button (with per-provider spinner & cooldown indicator)
@@ -358,5 +358,5 @@ agentpacer/
 All pre-coding decisions are resolved:
 1. **Project & Binary Name:** `AgentPacer` (`agentpacer`) — standalone repository (`agent-pacer/`, `main` branch) bound to the `AgentPacer` Subspace via `superspace registry bind`.
 2. **Repo Scope & Refresh Model:** Rust backend, pure-Rust CLI, and Tauri 2 frameless tray popover (`agentpacer-tray`); `/v1` API documented directly in `README.md`; zero periodic background polling (refresh on tray open + passive capture while open + default-live `GET /v1/usage` with `?cached=true`).
-3. **Reset Display & Schema (`v0.2`):** Countdown-first reset display (`resets_in_human`) in taskbar/tray UI and API, nullable `resets_at`/`resets_in_seconds`, `window_minutes` included in `QuotaWindow`, bucket-level merge semantics, and canonical `agy` `model_group` names (`"gemini"`, `"claude_gpt"`).
+3. **Reset & Quota Display (`v0.2`):** Remaining percentage (`% left`) and countdown-first reset display (`resets_in_human`) in taskbar/tray UI, CLI table, and API, nullable `resets_at`/`resets_in_seconds`, `window_minutes` included in `QuotaWindow`, bucket-level merge semantics, and canonical `agy` `model_group` names (`"gemini"`, `"claude_gpt"`).
 4. **Visibility & Licensing:** Public portfolio repository (All Rights Reserved — no `LICENSE` file).

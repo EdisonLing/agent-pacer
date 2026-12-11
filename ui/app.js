@@ -86,9 +86,9 @@
     return `${formatAgo(p.stale_seconds)}${src}`;
   }
 
-  function barClass(usedPct) {
-    if (usedPct >= 85) return "crit";
-    if (usedPct >= 60) return "warn";
+  function barClass(remainingPct) {
+    if (remainingPct <= 15) return "crit";
+    if (remainingPct <= 40) return "warn";
     return "ok";
   }
 
@@ -134,14 +134,24 @@
         label.className = "window-label";
         label.textContent = formatWindowLabel(w);
 
+        const remaining = Math.max(
+          0,
+          Math.min(100, w.remaining_pct ?? 100 - w.used_pct)
+        );
+        const usedRounded = Math.round(w.used_pct);
+
         const stats = document.createElement("span");
         stats.className = "window-stats";
         if (w.resets_at) {
-          stats.title = `Local reset time: ${new Date(w.resets_at).toLocaleString()}`;
+          stats.title = `${usedRounded}% used · Local reset: ${new Date(
+            w.resets_at
+          ).toLocaleString()}`;
+        } else {
+          stats.title = `${usedRounded}% used`;
         }
 
         const pctStrong = document.createElement("strong");
-        pctStrong.textContent = `${Math.round(w.used_pct)}%`;
+        pctStrong.textContent = `${Math.round(remaining)}% left`;
         stats.append(pctStrong, document.createTextNode(` · ${formatCountdown(w)}`));
 
         meta.append(label, stats);
@@ -149,8 +159,8 @@
         const track = document.createElement("div");
         track.className = "bar-track";
         const fill = document.createElement("div");
-        fill.className = `bar-fill ${barClass(w.used_pct)}`;
-        fill.style.width = `${Math.max(0, Math.min(100, w.used_pct))}%`;
+        fill.className = `bar-fill ${barClass(remaining)}`;
+        fill.style.width = `${remaining}%`;
         track.append(fill);
 
         row.append(meta, track);

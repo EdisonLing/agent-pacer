@@ -101,7 +101,12 @@ fn main() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show_popover(app, false),
                     "refresh" => show_popover(app, true),
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        if let Some(win) = app.get_webview_window("popover") {
+                            let _ = win.destroy();
+                        }
+                        app.exit(0);
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -226,8 +231,14 @@ fn spawn_local_tooltip_and_alert_loop(app: tauri::AppHandle, store: StateStore, 
                         let _ = app
                             .notification()
                             .builder()
-                            .title(format!("{} {} at {:.0}%", p.provider, label, w.used_pct))
-                            .body(format!("Usage reached {:.0}%{countdown}.", w.used_pct))
+                            .title(format!(
+                                "{} {} at {:.0}% left",
+                                p.provider, label, w.remaining_pct
+                            ))
+                            .body(format!(
+                                "Only {:.0}% remaining{countdown}.",
+                                w.remaining_pct
+                            ))
                             .show();
                     }
                 }
@@ -252,14 +263,14 @@ fn format_window_label(w: &QuotaWindow) -> String {
     }
 }
 
-/// Build a concise countdown-first taskbar tooltip (kept <= 120 chars for Windows tray limit).
+/// Build a concise countdown-first taskbar tooltip showing % remaining (kept <= 120 chars).
 fn build_tray_tooltip(report: &UsageReport) -> String {
     let mut parts = Vec::new();
     for p in &report.providers {
         if let Some(best) = p
             .windows
             .iter()
-            .max_by(|a, b| a.used_pct.total_cmp(&b.used_pct))
+            .min_by(|a, b| a.remaining_pct.total_cmp(&b.remaining_pct))
         {
             let countdown = best
                 .resets_in_human
@@ -267,8 +278,8 @@ fn build_tray_tooltip(report: &UsageReport) -> String {
                 .map(|h| format!(" ({h})"))
                 .unwrap_or_default();
             parts.push(format!(
-                "{} {} {:.0}%{countdown}",
-                p.provider, best.name, best.used_pct
+                "{} {} {:.0}% left{countdown}",
+                p.provider, best.name, best.remaining_pct
             ));
         }
     }
