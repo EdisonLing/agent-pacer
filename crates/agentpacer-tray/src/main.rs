@@ -27,6 +27,12 @@ struct OverlayState {
     menu_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
 }
 
+#[derive(Default)]
+struct RingModeState {
+    enabled: AtomicBool,
+    menu_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+}
+
 #[tauri::command]
 fn server_base_url(port: tauri::State<'_, TrayPort>) -> String {
     format!("http://127.0.0.1:{}", port.0)
@@ -35,6 +41,11 @@ fn server_base_url(port: tauri::State<'_, TrayPort>) -> String {
 #[tauri::command]
 fn set_overlay_mode(app: tauri::AppHandle, enabled: bool) {
     apply_overlay_mode(&app, enabled);
+}
+
+#[tauri::command]
+fn set_ring_mode(app: tauri::AppHandle, enabled: bool) {
+    apply_ring_mode(&app, enabled);
 }
 
 fn parse_port_arg(default_port: u16) -> u16 {
@@ -79,6 +90,7 @@ fn main() {
     tauri::Builder::default()
         .manage(TrayPort(port))
         .manage(OverlayState::default())
+        .manage(RingModeState::default())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             let state = app.state::<OverlayState>();
             if state.enabled.load(Ordering::SeqCst) {
@@ -88,19 +100,36 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![server_base_url, set_overlay_mode])
+        .invoke_handler(tauri::generate_handler![
+            server_base_url,
+            set_overlay_mode,
+            set_ring_mode
+        ])
         .setup(move |app| {
             let open_item = MenuItem::with_id(app, "open", "Open AgentPacer", true, None::<&str>)?;
             let overlay_item =
                 CheckMenuItem::with_id(app, "overlay", "Overlay Mode", true, false, None::<&str>)?;
+            let rings_item =
+                CheckMenuItem::with_id(app, "rings", "Ring Gauges", true, false, None::<&str>)?;
             let refresh_item =
                 MenuItem::with_id(app, "refresh", "Refresh Now", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu =
-                Menu::with_items(app, &[&open_item, &overlay_item, &refresh_item, &quit_item])?;
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &open_item,
+                    &overlay_item,
+                    &rings_item,
+                    &refresh_item,
+                    &quit_item,
+                ],
+            )?;
 
             if let Ok(mut guard) = app.state::<OverlayState>().menu_item.lock() {
                 *guard = Some(overlay_item);
+            }
+            if let Ok(mut guard) = app.state::<RingModeState>().menu_item.lock() {
+                *guard = Some(rings_item);
             }
 
             let icon = Image::from_bytes(include_bytes!("../icons/icon.png"))?;
@@ -127,6 +156,10 @@ fn main() {
                     "overlay" => {
                         let next = !app.state::<OverlayState>().enabled.load(Ordering::SeqCst);
                         apply_overlay_mode(app, next);
+                    }
+                    "rings" => {
+                        let next = !app.state::<RingModeState>().enabled.load(Ordering::SeqCst);
+                        apply_ring_mode(app, next);
                     }
                     "refresh" => {
                         let is_overlay = app.state::<OverlayState>().enabled.load(Ordering::SeqCst);
@@ -230,6 +263,18 @@ fn apply_overlay_mode(app: &tauri::AppHandle, enabled: bool) {
     }
 
     let _ = app.emit("overlay-changed", enabled);
+}
+
+fn apply_ring_mode(app: &tauri::AppHandle, enabled: bool) {
+    let state = app.state::<RingModeState>();
+    state.enabled.store(enabled, Ordering::SeqCst);
+    if let Ok(guard) = state.menu_item.lock()
+        && let Some(item) = guard.as_ref()
+    {
+        let _ = item.set_checked(enabled);
+    }
+
+    let _ = app.emit("ring-mode-changed", enabled);
 }
 
 /// Purely local-timer loop (zero CLI or vendor network calls): refreshes the countdown-first

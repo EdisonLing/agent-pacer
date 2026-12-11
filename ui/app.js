@@ -10,12 +10,18 @@
     claude_gpt: "Claude & GPT",
   };
 
+  const VIEW_STYLE_KEY = "agentpacer.viewStyle";
+  const RING_RADIUS = 25;
+  const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
   let apiBase = DEFAULT_BASE;
   let lastReport = null;
   let eventSource = null;
   let agyThirdPartyExpanded = false;
+  let ringMode = localStorage.getItem(VIEW_STYLE_KEY) === "rings";
 
   const providersEl = document.getElementById("providers");
+  const viewBtn = document.getElementById("view-btn");
   const overlayBtn = document.getElementById("overlay-btn");
   const refreshBtn = document.getElementById("refresh-btn");
   const btnLabel = refreshBtn.querySelector(".btn-label");
@@ -138,6 +144,97 @@
     return row;
   }
 
+  function compactCountdown(w) {
+    if (w.reset_passed) return "Reset";
+    if (!w.resets_at) return "Unused";
+    return formatCountdown(w).replace(/^Resets in /, "");
+  }
+
+  function applyRingModeUi(active) {
+    ringMode = active;
+    document.documentElement.classList.toggle("ring-mode", active);
+    document.body.classList.toggle("ring-mode", active);
+    viewBtn.textContent = active ? "Bars" : "Rings";
+  }
+
+  function renderWindowRing(w) {
+    const svgNs = "http://www.w3.org/2000/svg";
+    const remaining = Math.max(
+      0,
+      Math.min(100, w.remaining_pct ?? 100 - w.used_pct)
+    );
+    const usedRounded = Math.round(w.used_pct);
+    const labelText = formatWindowLabel(w);
+    const countdownText = formatCountdown(w);
+
+    const item = document.createElement("div");
+    item.className = "ring-item";
+    item.title = w.resets_at
+      ? `${labelText}: ${Math.round(remaining)}% left (${usedRounded}% used) · ${countdownText} (${new Date(w.resets_at).toLocaleString()})`
+      : `${labelText}: ${Math.round(remaining)}% left (${usedRounded}% used) · ${countdownText}`;
+
+    const wrap = document.createElement("div");
+    wrap.className = "ring-wrap";
+
+    const svg = document.createElementNS(svgNs, "svg");
+    svg.setAttribute("class", "ring-svg");
+    svg.setAttribute("viewBox", "0 0 64 64");
+    svg.setAttribute("aria-hidden", "true");
+
+    const track = document.createElementNS(svgNs, "circle");
+    track.setAttribute("class", "ring-track");
+    track.setAttribute("cx", "32");
+    track.setAttribute("cy", "32");
+    track.setAttribute("r", String(RING_RADIUS));
+
+    const fill = document.createElementNS(svgNs, "circle");
+    fill.setAttribute("class", `ring-fill ${barClass(remaining)}`);
+    fill.setAttribute("cx", "32");
+    fill.setAttribute("cy", "32");
+    fill.setAttribute("r", String(RING_RADIUS));
+    fill.setAttribute("stroke-dasharray", RING_CIRCUMFERENCE.toFixed(2));
+    fill.setAttribute(
+      "stroke-dashoffset",
+      (RING_CIRCUMFERENCE * (1 - remaining / 100)).toFixed(2)
+    );
+
+    svg.append(track, fill);
+
+    const value = document.createElement("span");
+    value.className = "ring-value";
+    value.textContent = `${Math.round(remaining)}%`;
+
+    wrap.append(svg, value);
+
+    const label = document.createElement("span");
+    label.className = "ring-label";
+    label.textContent = labelText;
+
+    const time = document.createElement("span");
+    time.className = "ring-time";
+    time.textContent = compactCountdown(w);
+
+    item.append(wrap, label, time);
+    return item;
+  }
+
+  function renderWindowsContainer(windows) {
+    if (ringMode) {
+      const grid = document.createElement("div");
+      grid.className = "rings-grid";
+      for (const w of windows) {
+        grid.append(renderWindowRing(w));
+      }
+      return grid;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const w of windows) {
+      frag.append(renderWindowRow(w));
+    }
+    return frag;
+  }
+
   function renderReport(report) {
     lastReport = report;
     providersEl.innerHTML = "";
@@ -177,9 +274,7 @@
         ? p.windows.filter((w) => w.model_group === "claude_gpt")
         : [];
 
-      for (const w of primaryWindows) {
-        card.append(renderWindowRow(w));
-      }
+      card.append(renderWindowsContainer(primaryWindows));
 
       if (extraWindows.length > 0) {
         const extraSection = document.createElement("div");
@@ -219,9 +314,7 @@
         if (agyThirdPartyExpanded) {
           const extraList = document.createElement("div");
           extraList.className = "extra-windows";
-          for (const w of extraWindows) {
-            extraList.append(renderWindowRow(w));
-          }
+          extraList.append(renderWindowsContainer(extraWindows));
           extraSection.append(extraList);
         }
 
@@ -310,15 +403,32 @@
   }
 
   async function init() {
+    applyRingModeUi(ringMode);
+    const invoke = window.__TAURI__?.core?.invoke;
+    if (invoke) {
+      void invoke("set_ring_mode", { enabled: ringMode });
+    }
+
     await resolveApiBase();
     await fetchCached();
     connectSse();
     void fetchLive();
 
+    viewBtn.addEventListener("click", () => {
+      const next = !ringMode;
+      localStorage.setItem(VIEW_STYLE_KEY, next ? "rings" : "bars");
+      applyRingModeUi(next);
+      if (lastReport) renderReport(lastReport);
+      const tauriInvoke = window.__TAURI__?.core?.invoke;
+      if (tauriInvoke) {
+        void tauriInvoke("set_ring_mode", { enabled: next });
+      }
+    });
+
     overlayBtn.addEventListener("click", () => {
-      const invoke = window.__TAURI__?.core?.invoke;
-      if (invoke) {
-        void invoke("set_overlay_mode", { enabled: true });
+      const tauriInvoke = window.__TAURI__?.core?.invoke;
+      if (tauriInvoke) {
+        void tauriInvoke("set_overlay_mode", { enabled: true });
       }
     });
 
@@ -330,6 +440,14 @@
         const active = Boolean(evt.payload);
         document.documentElement.classList.toggle("overlay-mode", active);
         document.body.classList.toggle("overlay-mode", active);
+      });
+      await listen("ring-mode-changed", (evt) => {
+        const active = Boolean(evt.payload);
+        localStorage.setItem(VIEW_STYLE_KEY, active ? "rings" : "bars");
+        if (active !== ringMode) {
+          applyRingModeUi(active);
+          if (lastReport) renderReport(lastReport);
+        }
       });
       await listen("tray-opened", async () => {
         await fetchCached();
