@@ -7,3 +7,13 @@ description = "Loopback HTTP/SSE service and refresh cooldown manager for AgentP
 
 [dependencies]
 agentpacer-core = { path = "../agentpacer-core" }
+axum.workspace = true
+chrono.workspace = true
+notify.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,275 @@
+(() => {
+  const DEFAULT_BASE = "http://127.0.0.1:47821";
+  const PROVIDER_NAMES = {
+    claude: "Claude Code",
+    codex: "Codex CLI",
+    agy: "Antigravity",
+  };
+  const GROUP_NAMES = {
+    gemini: "Gemini",
+    claude_gpt: "Claude & GPT",
+  };
+
+  let apiBase = DEFAULT_BASE;
+  let lastReport = null;
+  let eventSource = null;
+
+  const providersEl = document.getElementById("providers");
+  const refreshBtn = document.getElementById("refresh-btn");
+  const btnLabel = refreshBtn.querySelector(".btn-label");
+  const bannerEl = document.getElementById("status-banner");
+  const sseDotEl = document.getElementById("sse-dot");
+  const generatedEl = document.getElementById("generated-at");
+
+  async function resolveApiBase() {
+    try {
+      const invoke = window.__TAURI__?.core?.invoke;
+      if (invoke) {
+        apiBase = await invoke("server_base_url");
+      }
+    } catch {
+      apiBase = DEFAULT_BASE;
+    }
+  }
+
+  function showBanner(msg) {
+    if (!msg) {
+      bannerEl.classList.add("hidden");
+      bannerEl.textContent = "";
+      return;
+    }
+    bannerEl.textContent = msg;
+    bannerEl.classList.remove("hidden");
+  }
+
+  function setRefreshing(active, label = "Refresh") {
+    refreshBtn.disabled = active;
+    refreshBtn.classList.toggle("loading", active);
+    btnLabel.textContent = active ? "Refreshing…" : label;
+  }
+
+  function formatAgo(seconds) {
+    if (seconds == null) return "no data";
+    if (seconds < 60) return "just now";
+    if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+    if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+    return `${Math.floor(seconds / 86400)}d ago`;
+  }
+
+  function formatWindowLabel(w) {
+    if (!w.model_group) return w.name;
+    const group = GROUP_NAMES[w.model_group] || w.model_group;
+    return `${group} · ${w.name}`;
+  }
+
+  function formatCountdown(w) {
+    if (!w.resets_at) return "Unused";
+    if (w.reset_passed) return "Reset passed";
+    const secs = Math.max(0, Math.floor((Date.parse(w.resets_at) - Date.now()) / 1000));
+    if (secs <= 0) return "Reset passed";
+    if (secs < 60) return "Resets in < 1m";
+    if (secs < 3600) return `Resets in ${Math.floor(secs / 60)}m`;
+    if (secs < 86400) {
+      const h = Math.floor(secs / 3600);
+      const m = Math.floor((secs % 3600) / 60);
+      return m === 0 ? `Resets in ${h}h` : `Resets in ${h}h ${m}m`;
+    }
+    const d = Math.floor(secs / 86400);
+    const h = Math.floor((secs % 86400) / 3600);
+    return h === 0 ? `Resets in ${d}d` : `Resets in ${d}d ${h}h`;
+  }
+
+  function freshnessPillText(p) {
+    if (p.freshness === "unavailable") return "Unavailable";
+    if (p.freshness === "reset_passed") return "Reset passed";
+    const src = p.source ? ` via ${p.source}` : "";
+    return `${formatAgo(p.stale_seconds)}${src}`;
+  }
+
+  function barClass(usedPct) {
+    if (usedPct >= 85) return "crit";
+    if (usedPct >= 60) return "warn";
+    return "ok";
+  }
+
+  function renderReport(report) {
+    lastReport = report;
+    providersEl.innerHTML = "";
+
+    for (const p of report.providers || []) {
+      const card = document.createElement("section");
+      card.className = "card";
+
+      const head = document.createElement("div");
+      head.className = "card-head";
+
+      const title = document.createElement("span");
+      title.className = "provider-name";
+      title.textContent = PROVIDER_NAMES[p.provider] || p.provider;
+
+      const pill = document.createElement("span");
+      pill.className = `pill ${p.freshness}`;
+      pill.textContent = freshnessPillText(p);
+
+      head.append(title, pill);
+      card.append(head);
+
+      if (!p.windows || p.windows.length === 0) {
+        const note = document.createElement("div");
+        note.className = "empty-note";
+        note.textContent = p.error || "No quota snapshot recorded yet.";
+        card.append(note);
+        providersEl.append(card);
+        continue;
+      }
+
+      for (const w of p.windows) {
+        const row = document.createElement("div");
+        row.className = "window-row";
+
+        const meta = document.createElement("div");
+        meta.className = "window-meta";
+
+        const label = document.createElement("span");
+        label.className = "window-label";
+        label.textContent = formatWindowLabel(w);
+
+        const stats = document.createElement("span");
+        stats.className = "window-stats";
+        if (w.resets_at) {
+          stats.title = `Local reset time: ${new Date(w.resets_at).toLocaleString()}`;
+        }
+
+        const pctStrong = document.createElement("strong");
+        pctStrong.textContent = `${Math.round(w.used_pct)}%`;
+        stats.append(pctStrong, document.createTextNode(` · ${formatCountdown(w)}`));
+
+        meta.append(label, stats);
+
+        const track = document.createElement("div");
+        track.className = "bar-track";
+        const fill = document.createElement("div");
+        fill.className = `bar-fill ${barClass(w.used_pct)}`;
+        fill.style.width = `${Math.max(0, Math.min(100, w.used_pct))}%`;
+        track.append(fill);
+
+        row.append(meta, track);
+        card.append(row);
+      }
+
+      providersEl.append(card);
+    }
+
+    if (report.generated_at) {
+      generatedEl.textContent = `Updated ${new Date(report.generated_at).toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+      })}`;
+    }
+  }
+
+  async function fetchCached() {
+    try {
+      const res = await fetch(`${apiBase}/v1/usage?cached=true`);
+      if (!res.ok) return;
+      renderReport(await res.json());
+      showBanner(null);
+    } catch {
+      showBanner("Waiting for local AgentPacer service…");
+    }
+  }
+
+  async function fetchLive() {
+    setRefreshing(true);
+    try {
+      const res = await fetch(`${apiBase}/v1/usage`);
+      if (res.ok) {
+        renderReport(await res.json());
+        showBanner(null);
+      }
+    } catch {
+      showBanner("Local AgentPacer service unavailable.");
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  async function triggerForceRefresh() {
+    setRefreshing(true);
+    showBanner(null);
+    try {
+      const res = await fetch(`${apiBase}/v1/refresh?force=true`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      if (res.status === 429) {
+        const err = await res.json().catch(() => ({}));
+        const wait = err.retry_after_seconds || 10;
+        showBanner(`Cooldown active — retry in ${wait}s.`);
+        return;
+      }
+      if (res.ok) {
+        renderReport(await res.json());
+      } else {
+        showBanner("Refresh failed; showing cached snapshot.");
+      }
+    } catch {
+      showBanner("Unable to reach local AgentPacer service.");
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  function connectSse() {
+    if (eventSource) {
+      eventSource.close();
+    }
+    eventSource = new EventSource(`${apiBase}/v1/events`);
+    eventSource.onopen = () => sseDotEl.classList.add("connected");
+    eventSource.onerror = () => sseDotEl.classList.remove("connected");
+    eventSource.addEventListener("usage", (evt) => {
+      try {
+        renderReport(JSON.parse(evt.data));
+        showBanner(null);
+      } catch {
+        // Ignore malformed event payloads.
+      }
+    });
+  }
+
+  async function init() {
+    await resolveApiBase();
+    await fetchCached();
+    connectSse();
+    void fetchLive();
+
+    refreshBtn.addEventListener("click", () => void triggerForceRefresh());
+
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        const invoke = window.__TAURI__?.core?.invoke;
+        if (invoke) void invoke("hide_popover");
+      }
+    });
+
+    const listen = window.__TAURI__?.event?.listen;
+    if (listen) {
+      await listen("tray-opened", async () => {
+        await fetchCached();
+        void fetchLive();
+      });
+      await listen("tray-force-refresh", async () => {
+        await fetchCached();
+        void triggerForceRefresh();
+      });
+    }
+
+    // Purely local 30s countdown tick (zero network requests).
+    setInterval(() => {
+      if (lastReport) renderReport(lastReport);
+    }, 30_000);
+  }
+
+  void init();
+})();

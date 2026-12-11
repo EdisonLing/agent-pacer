@@ -119,10 +119,7 @@ fn main() {
             force,
             json,
         } => commands::refresh::run(provider.map(Into::into), force, json),
-        Commands::Serve { .. } => {
-            eprintln!("`agentpacer serve` is scheduled for Phase 3 per docs/SPEC.md.");
-            2
-        }
+        Commands::Serve { port, no_tray } => commands::serve::run(port, no_tray),
     };
 
     std::process::exit(exit_code);

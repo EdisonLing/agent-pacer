@@ -68,8 +68,8 @@ Because the implementation will live in a public GitHub repository:
   ├── agy statusLine hook    ──▶ `agentpacer ingest agy`    ──┼──▶ [Atomic State Store]
   └── ~/.codex/sessions/     ──▶ file watcher / tail scan   ──┘      (state.json)
                                                                            ▲
-  Zero-Token Active Refresh (Tray Open / Manual / On-Demand API)       │
-  ├── `claude --safe-mode --strict-mcp-config --ax-screen-reader` (`/usage`)│
+  Zero-Token Active Refresh (Tray Open / Manual / On-Demand API)           │
+  ├── `claude --safe-mode --strict-mcp-config --ax-screen-reader` (/usage) │
   ├── `codex app-server --stdio` (`account/rateLimits/read`) ──────────────┤
   └── `agy usage --json`                                                   │
                                                                            ▼

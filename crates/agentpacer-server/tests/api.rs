@@ -1,0 +1,256 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use agentpacer_core::refresh::{ProviderRunner, RunnerFuture};
+use agentpacer_core::schema::{ProviderId, TelemetrySource};
+use agentpacer_core::store::{MergeMode, ProviderSnapshot, StateStore, StoredWindow};
+use agentpacer_server::{ServerConfig, serve};
+use chrono::Utc;
+use tempfile::tempdir;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
+
+struct MockRunner {
+    calls: Arc<AtomicUsize>,
+}
+
+impl ProviderRunner for MockRunner {
+    fn refresh(&self, provider: ProviderId) -> RunnerFuture {
+        let calls = Arc::clone(&self.calls);
+        Box::pin(async move {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ProviderSnapshot {
+                provider,
+                source: TelemetrySource::CliJson,
+                observed_at: Utc::now(),
+                merge_mode: MergeMode::ReplaceWindows,
+                windows: vec![StoredWindow {
+                    name: "5h".to_string(),
+                    model_group: None,
+                    window_minutes: Some(300),
+                    used_pct: 42.0,
+                    resets_at: Some(Utc::now() + chrono::Duration::hours(3)),
+                }],
+            })
+        })
+    }
+}
+
+async fn spawn_test_server(
+    allowed_origins: Vec<String>,
+) -> (
+    u16,
+    Arc<AtomicUsize>,
+    oneshot::Sender<()>,
+    tempfile::TempDir,
+) {
+    let dir = tempdir().unwrap();
+    let store = StateStore::new(dir.path().to_path_buf());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let runner: Arc<dyn ProviderRunner> = Arc::new(MockRunner {
+        calls: Arc::clone(&calls),
+    });
+
+    // Reserve an ephemeral loopback port, then hand it to serve().
+    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let cfg = ServerConfig {
+        host: "127.0.0.1".to_string(),
+        port,
+        cooldown_seconds: 30,
+        hard_floor_seconds: 10,
+        allowed_origins,
+    };
+
+    let (tx, rx) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = serve(cfg, store, Some(runner), async {
+            let _ = rx.await;
+        })
+        .await;
+    });
+
+    // Wait briefly until server accepts connections.
+    for _ in 0..30 {
+        if TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    (port, calls, tx, dir)
+}
+
+async fn send_raw_http(port: u16, raw_req: &str) -> (u16, String, String) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    stream.write_all(raw_req.as_bytes()).await.unwrap();
+    stream.flush().await.unwrap();
+
+    let mut resp = String::new();
+    tokio::time::timeout(Duration::from_secs(3), stream.read_to_string(&mut resp))
+        .await
+        .expect("timed out reading HTTP response")
+        .unwrap();
+
+    let (head, body) = resp.split_once("\r\n\r\n").unwrap_or((&resp, ""));
+    let status_line = head.lines().next().unwrap_or("");
+    let status_code = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+
+    (status_code, head.to_string(), body.to_string())
+}
+
+#[tokio::test]
+async fn rejects_disallowed_host_and_enforces_cors() {
+    let (port, _calls, shutdown, _dir) =
+        spawn_test_server(vec!["http://localhost:5173".to_string()]).await;
+
+    // 1. Bad Host header -> 403 Forbidden
+    let (code, _, _) = send_raw_http(
+        port,
+        "GET /v1/health HTTP/1.1\r\nHost: evil.example:47821\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(code, 403);
+
+    // 2. Allowed origin (Tauri) -> echoes origin
+    let (code, headers, _) = send_raw_http(
+        port,
+        &format!(
+            "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://tauri.localhost\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert!(headers.contains("access-control-allow-origin: http://tauri.localhost"));
+
+    // 3. Configured allowed_origins -> allowed on OPTIONS preflight
+    let (code, headers, _) = send_raw_http(
+        port,
+        &format!(
+            "OPTIONS /v1/usage HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: http://localhost:5173\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert_eq!(code, 204);
+    assert!(headers.contains("access-control-allow-origin: http://localhost:5173"));
+
+    // 4. Unlisted origin -> no Access-Control-Allow-Origin header
+    let (code, headers, _) = send_raw_http(
+        port,
+        &format!(
+            "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://untrusted.example\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert!(
+        !headers
+            .to_ascii_lowercase()
+            .contains("access-control-allow-origin")
+    );
+
+    let _ = shutdown.send(());
+}
+
+#[tokio::test]
+async fn cached_usage_skips_runner_and_force_refresh_enforces_hard_floor() {
+    let (port, calls, shutdown, _dir) = spawn_test_server(vec![]).await;
+
+    // Cached usage does not invoke runner.
+    let (code, _, body) = send_raw_http(
+        port,
+        &format!(
+            "GET /v1/usage?cached=true HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(parsed["schema_version"], 1);
+
+    // Live GET /v1/usage?provider=agy invokes runner once.
+    let (code, _, body) = send_raw_http(
+        port,
+        &format!(
+            "GET /v1/usage?provider=agy HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(parsed["providers"][0]["provider"], "agy");
+    assert!(parsed["providers"][0]["windows"][0]["resets_in_human"].is_string());
+
+    // Immediate POST /v1/refresh?force=true hits 10s hard floor -> 429.
+    let payload = r#"{"providers":["agy"]}"#;
+    let (code, headers, body) = send_raw_http(
+        port,
+        &format!(
+            "POST /v1/refresh?force=true HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        ),
+    )
+    .await;
+    assert_eq!(code, 429);
+    assert!(headers.to_ascii_lowercase().contains("retry-after:"));
+    assert!(body.contains("rate_limited"));
+
+    let _ = shutdown.send(());
+}
+
+#[tokio::test]
+async fn sse_events_stream_delivers_live_usage_updates() {
+    let (port, _calls, shutdown, _dir) = spawn_test_server(vec![]).await;
+
+    let mut sse_stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let sse_req = format!("GET /v1/events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    sse_stream.write_all(sse_req.as_bytes()).await.unwrap();
+
+    let mut reader = BufReader::new(sse_stream);
+    // Read HTTP response headers
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        if line == "\r\n" || line.is_empty() {
+            break;
+        }
+    }
+
+    // Trigger a live refresh so an SSE event is emitted.
+    let (code, _, _) = send_raw_http(
+        port,
+        &format!(
+            "GET /v1/usage?provider=claude HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert_eq!(code, 200);
+
+    let mut collected = String::new();
+    let read_res = tokio::time::timeout(Duration::from_secs(3), async {
+        for _ in 0..10 {
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            collected.push_str(&line);
+            if collected.contains("event: usage") && collected.contains("data:") {
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(read_res.is_ok(), "timed out waiting for SSE usage event");
+    assert!(collected.contains("event: usage"));
+    assert!(collected.contains("\"schema_version\":1"));
+
+    let _ = shutdown.send(());
+}

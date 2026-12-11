@@ -4,11 +4,30 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>AgentPacer</title>
+    <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <main id="app">
-      <h1>AgentPacer</h1>
-      <p>Tray popover UI assets will be implemented in Phase 3.</p>
-    </main>
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="dot" id="sse-dot" title="Passive event stream"></span>
+          <h1>AgentPacer</h1>
+        </div>
+        <button id="refresh-btn" class="refresh-btn" type="button" title="Refresh active quotas">
+          <span class="spinner" aria-hidden="true"></span>
+          <span class="btn-label">Refresh</span>
+        </button>
+      </header>
+
+      <div id="status-banner" class="banner hidden"></div>
+      <main id="providers" class="providers"></main>
+
+      <footer class="footer">
+        <span id="generated-at">Zero-token local monitor</span>
+        <span class="hint">Esc to close</span>
+      </footer>
+    </div>
+
+    <script src="app.js"></script>
   </body>
 </html>

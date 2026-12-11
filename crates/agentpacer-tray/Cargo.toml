@@ -9,5 +9,15 @@ description = "Native frameless tray popover application for AgentPacer"
 name = "agentpacer-tray"
 path = "src/main.rs"
 
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
 [dependencies]
+agentpacer-core = { path = "../agentpacer-core" }
 agentpacer-server = { path = "../agentpacer-server" }
+chrono.workspace = true
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-notification = "2"
+tauri-plugin-positioner = { version = "2", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2"
+tokio.workspace = true

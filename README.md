@@ -21,39 +21,56 @@
 agentpacer/
 ├── .github/workflows/ci.yml   # Rust fmt/clippy/test + gitleaks + PII/path hygiene scan
 ├── crates/
-│   ├── agentpacer-core/       # Normalized v1 schema, timing helpers, store, provider adapters
-│   ├── agentpacer-server/     # Loopback axum HTTP/SSE server and cooldown manager
+│   ├── agentpacer-core/       # Normalized v1 schema, timing, store, refresh, provider adapters
+│   ├── agentpacer-server/     # Loopback axum HTTP/SSE server and file watchers
 │   ├── agentpacer-cli/        # Pure-Rust CLI entrypoint (`agentpacer`)
-│   └── agentpacer-tray/       # Native frameless tray popover (`agentpacer-tray`)
+│   └── agentpacer-tray/       # Native Tauri 2 frameless tray popover (`agentpacer-tray`)
 ├── docs/SPEC.md               # Technical specification (v0.2)
 ├── scripts/check-hygiene.py   # Secret, PII, and local-path hygiene scanner
 ├── tests/fixtures/            # Synthetic anonymized test fixtures only
-└── ui/                        # Minimal tray popup UI assets
+└── ui/                        # Minimal tray popup UI assets (`index.html`, `styles.css`, `app.js`)
 ```
 
 ## Quick Start
 
 ```bash
-# Build workspace
+# Build all binaries (CLI + tray app)
 cargo build --workspace
 
-# Run unit and fixture sanity tests
+# Run all unit, integration, and fixture hygiene tests
 cargo test --workspace
 
-# Inspect CLI commands (Phase 0 scaffold)
-cargo run -p agentpacer-cli -- --help
+# Inspect installed CLIs, hook status, and redacted paths
+cargo run -p agentpacer-cli -- doctor
+
+# Trigger a live zero-token active refresh across claude, codex, and agy
+cargo run -p agentpacer-cli -- refresh
+
+# Show cached/passive usage table (or JSON)
+cargo run -p agentpacer-cli -- status
+cargo run -p agentpacer-cli -- status --json
+
+# Non-destructively preview or install statusLine hooks
+cargo run -p agentpacer-cli -- setup claude --dry-run
+cargo run -p agentpacer-cli -- setup agy --dry-run
+
+# Launch the native Tauri 2 tray popover + embedded loopback server
+cargo run -p agentpacer-tray
+
+# Or run the headless loopback HTTP/SSE server only
+cargo run -p agentpacer-cli -- serve --no-tray
 ```
 
-### Planned CLI Commands
+### CLI Commands
 
 | Command | Purpose |
 | :--- | :--- |
 | `agentpacer status [--json] [--provider <id>] [--refresh]` | Show normalized usage, remaining time until reset, and freshness |
 | `agentpacer ingest <claude\|agy>` | Read `statusLine` JSON from `stdin` and update `state.json` atomically |
-| `agentpacer refresh [--provider <id>] [--force]` | Run zero-token active refresh via official CLI adapters |
-| `agentpacer serve [--port 47821] [--no-tray]` | Start the loopback HTTP/SSE server and tray app |
-| `agentpacer setup <claude\|agy\|codex\|autostart>` | Non-destructively configure hooks or login autostart (`--dry-run`) |
-| `agentpacer doctor [--json]` | Emit redacted diagnostics for CLI availability and hook wiring |
+| `agentpacer refresh [--provider <id>] [--force] [--json]` | Run zero-token active refresh via official CLI adapters |
+| `agentpacer serve [--port 47821] [--no-tray]` | Launch the tray app or headless loopback HTTP/SSE server |
+| `agentpacer setup <claude\|agy\|codex\|autostart> [--dry-run] [--uninstall]` | Non-destructively configure hooks or login autostart |
+| `agentpacer doctor [--json]` | Emit redacted diagnostics for CLI availability, hook wiring, and service health |
 
 ## Local `/v1` Loopback API (`http://127.0.0.1:47821`)
 
@@ -62,7 +79,7 @@ cargo run -p agentpacer-cli -- --help
 | `/v1/health` | `GET` | Service version, uptime, and enabled providers |
 | `/v1/usage` | `GET` | Default-live usage report (single-flight + `30s` cooldown; `?provider=claude\|codex\|agy` optional). Pass `?cached=true` for an instant (`< 5 ms`) read-only snapshot |
 | `/v1/refresh` | `POST` | Explicit refresh trigger (`{"providers": [...]}` and `?force=true` optional; returns `429` with `retry_after_seconds` inside the `10s` hard floor) |
-| `/v1/events` | `GET` | Server-Sent Events (`text/event-stream`) emitting updated `UsageReport` payloads |
+| `/v1/events` | `GET` | Server-Sent Events (`text/event-stream`) emitting `event: usage` payloads |
 
 ### Example `curl` Requests
 
