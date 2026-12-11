@@ -1,14 +1,18 @@
-//! OpenAI Codex CLI (`codex`) telemetry adapter (Phase 1 passive rollout JSONL reader).
+//! OpenAI Codex CLI (`codex`) telemetry adapter (rollout JSONL passive + `app-server` RPC active).
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::process::Stdio;
+use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::error::CoreError;
+use crate::providers::configure_hidden_tokio_command;
 use crate::schema::{ProviderId, TelemetrySource};
 use crate::store::{MergeMode, ProviderSnapshot, StoredWindow};
 
@@ -40,6 +44,35 @@ struct CodexSnakeRateLimits {
 struct CodexSnakeWindow {
     used_percent: Option<f64>,
     window_minutes: Option<u32>,
+    resets_at: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RpcFrame {
+    id: Option<u64>,
+    result: Option<CodexRpcResult>,
+    error: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexRpcResult {
+    rate_limits: Option<CodexCamelRateLimits>,
+    rate_limits_by_limit_id: Option<BTreeMap<String, CodexCamelRateLimits>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexCamelRateLimits {
+    primary: Option<CodexCamelWindow>,
+    secondary: Option<CodexCamelWindow>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexCamelWindow {
+    used_percent: Option<f64>,
+    window_duration_mins: Option<u32>,
     resets_at: Option<i64>,
 }
 
@@ -117,6 +150,184 @@ pub fn read_latest_codex_rollout(
     Ok(None)
 }
 
+/// Parse NDJSON lines from `codex app-server --stdio`, skipping unsolicited notifications and
+/// extracting `account/rateLimits/read` response for `expected_id`.
+///
+/// Sensitive/non-minimal fields (`accountId`, `credits`, `rateLimitResetCredits`) are ignored.
+pub fn parse_codex_app_server_output(
+    stdout: &str,
+    expected_id: u64,
+    observed_at: DateTime<Utc>,
+) -> Result<ProviderSnapshot, CoreError> {
+    for raw_line in stdout.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(frame) = serde_json::from_str::<RpcFrame>(trimmed) else {
+            continue;
+        };
+        if frame.id != Some(expected_id) {
+            continue;
+        }
+        if let Some(err) = frame.error {
+            return Err(CoreError::CommandFailed(format!(
+                "codex app-server RPC error: {err}"
+            )));
+        }
+        let result = frame.result.ok_or_else(|| {
+            CoreError::Parse("codex app-server response missing result".to_string())
+        })?;
+
+        let limits = result
+            .rate_limits_by_limit_id
+            .as_ref()
+            .and_then(|map| map.get("codex").or_else(|| map.values().next()))
+            .or(result.rate_limits.as_ref())
+            .ok_or_else(|| {
+                CoreError::Parse("codex app-server response missing rateLimits".to_string())
+            })?;
+
+        let windows = build_windows_from_camel(limits);
+        if windows.is_empty() {
+            return Err(CoreError::Parse(
+                "codex app-server response contained no rate-limit windows".to_string(),
+            ));
+        }
+
+        return Ok(ProviderSnapshot {
+            provider: ProviderId::Codex,
+            source: TelemetrySource::Rpc,
+            observed_at,
+            windows,
+            merge_mode: MergeMode::ReplaceWindows,
+        });
+    }
+
+    Err(CoreError::Parse(format!(
+        "codex app-server did not return a response for id {expected_id}"
+    )))
+}
+
+/// Spawn `codex app-server --stdio` for a zero-token `account/rateLimits/read` call.
+pub async fn refresh_codex_rpc(timeout: Duration) -> Result<ProviderSnapshot, CoreError> {
+    let bin = which::which("codex").map_err(|_| {
+        CoreError::ProviderUnavailable(
+            "codex CLI not found on PATH; install OpenAI Codex CLI to refresh codex quotas"
+                .to_string(),
+        )
+    })?;
+
+    let mut cmd = build_codex_app_server_command(&bin);
+    configure_hidden_tokio_command(&mut cmd);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+
+    let mut child = cmd.spawn()?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| CoreError::CommandFailed("failed to open codex stdin".to_string()))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| CoreError::CommandFailed("failed to open codex stdout".to_string()))?;
+
+    let rpc_fut = async {
+        let mut reader = BufReader::new(stdout).lines();
+
+        let init_req = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "clientInfo": { "name": "agentpacer", "version": env!("CARGO_PKG_VERSION") },
+                "capabilities": {}
+            }
+        });
+        stdin.write_all(init_req.to_string().as_bytes()).await?;
+        stdin.write_all(b"\n").await?;
+        stdin.flush().await?;
+
+        // Wait for initialize response (id: 1), skipping unsolicited notifications.
+        loop {
+            let Some(line) = reader.next_line().await? else {
+                return Err(CoreError::CommandFailed(
+                    "codex app-server closed stdout before initialize response".to_string(),
+                ));
+            };
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line)
+                && val.get("id").and_then(|v| v.as_u64()) == Some(1)
+            {
+                break;
+            }
+        }
+
+        let initialized_notif = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "initialized",
+            "params": {}
+        });
+        let read_req = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "account/rateLimits/read",
+            "params": {}
+        });
+        stdin
+            .write_all(initialized_notif.to_string().as_bytes())
+            .await?;
+        stdin.write_all(b"\n").await?;
+        stdin.write_all(read_req.to_string().as_bytes()).await?;
+        stdin.write_all(b"\n").await?;
+        stdin.flush().await?;
+
+        let mut captured = String::new();
+        while let Some(line) = reader.next_line().await? {
+            captured.push_str(&line);
+            captured.push('\n');
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line)
+                && val.get("id").and_then(|v| v.as_u64()) == Some(2)
+            {
+                return parse_codex_app_server_output(&captured, 2, Utc::now());
+            }
+        }
+
+        Err(CoreError::CommandFailed(
+            "codex app-server closed stdout before account/rateLimits/read response".to_string(),
+        ))
+    };
+
+    let result = tokio::time::timeout(timeout, rpc_fut)
+        .await
+        .map_err(|_| CoreError::Timeout(timeout.as_secs()))?;
+
+    drop(stdin);
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    result
+}
+
+fn build_codex_app_server_command(bin: &Path) -> tokio::process::Command {
+    #[cfg(windows)]
+    {
+        let ext = bin
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase);
+        if matches!(ext.as_deref(), Some("cmd" | "bat")) {
+            let mut cmd = tokio::process::Command::new("cmd");
+            cmd.args(["/C", &bin.to_string_lossy(), "app-server", "--stdio"]);
+            return cmd;
+        }
+    }
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.args(["app-server", "--stdio"]);
+    cmd
+}
+
 fn build_windows_from_snake(limits: &CodexSnakeRateLimits) -> Vec<StoredWindow> {
     let mut windows = Vec::new();
     if let Some(primary) = &limits.primary
@@ -150,12 +361,45 @@ fn build_windows_from_snake(limits: &CodexSnakeRateLimits) -> Vec<StoredWindow> 
     windows
 }
 
+fn build_windows_from_camel(limits: &CodexCamelRateLimits) -> Vec<StoredWindow> {
+    let mut windows = Vec::new();
+    if let Some(primary) = &limits.primary
+        && let Some(used_pct) = primary.used_percent
+    {
+        let mins = primary.window_duration_mins.or(Some(300));
+        windows.push(StoredWindow {
+            name: window_name_from_minutes(mins, "5h"),
+            model_group: None,
+            window_minutes: mins,
+            used_pct,
+            resets_at: primary
+                .resets_at
+                .and_then(|s| DateTime::from_timestamp(s, 0)),
+        });
+    }
+    if let Some(secondary) = &limits.secondary
+        && let Some(used_pct) = secondary.used_percent
+    {
+        let mins = secondary.window_duration_mins.or(Some(10_080));
+        windows.push(StoredWindow {
+            name: window_name_from_minutes(mins, "7d"),
+            model_group: None,
+            window_minutes: mins,
+            used_pct,
+            resets_at: secondary
+                .resets_at
+                .and_then(|s| DateTime::from_timestamp(s, 0)),
+        });
+    }
+    windows
+}
+
 pub(crate) fn window_name_from_minutes(minutes: Option<u32>, default_name: &str) -> String {
     match minutes {
         Some(300) => "5h".to_string(),
         Some(10_080) => "7d".to_string(),
-        Some(m) if m % 1440 == 0 => format!("{}d", m / 1440),
-        Some(m) if m % 60 == 0 => format!("{}h", m / 60),
+        Some(m) if m.is_multiple_of(1440) => format!("{}d", m / 1440),
+        Some(m) if m.is_multiple_of(60) => format!("{}h", m / 60),
         Some(m) => format!("{m}m"),
         None => default_name.to_string(),
     }
@@ -205,7 +449,6 @@ fn read_tail(path: &Path, max_bytes: u64) -> Result<String, CoreError> {
     file.read_to_end(&mut bytes)?;
     let text = String::from_utf8_lossy(&bytes);
 
-    // If we started mid-line, drop the partial first line cleanly.
     if offset > 0
         && let Some(idx) = text.find('\n')
     {
@@ -264,5 +507,24 @@ mod tests {
             .unwrap()
             .expect("expected rollout from sessions dir");
         assert_eq!(snap.windows[0].used_pct, 32.0);
+    }
+
+    #[test]
+    fn parses_codex_app_server_response_skipping_notifications() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 10, 22, 10, 0).unwrap();
+        let snap = parse_codex_app_server_output(
+            &fixture("app_server_rate_limits_response.jsonl"),
+            2,
+            now,
+        )
+        .unwrap();
+
+        assert_eq!(snap.provider, ProviderId::Codex);
+        assert_eq!(snap.source, TelemetrySource::Rpc);
+        assert_eq!(snap.windows.len(), 2);
+        assert_eq!(snap.windows[0].name, "5h");
+        assert_eq!(snap.windows[0].used_pct, 32.0);
+        assert_eq!(snap.windows[1].name, "7d");
+        assert_eq!(snap.windows[1].used_pct, 19.0);
     }
 }

@@ -1,11 +1,14 @@
-//! Google Antigravity (`agy`) telemetry adapter (Phase 1 passive `statusLine` parser).
+//! Google Antigravity (`agy`) telemetry adapter (`statusLine` passive + `agy usage --json` active).
 
 use std::collections::BTreeMap;
+use std::process::Stdio;
+use std::time::Duration;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::Deserialize;
 
 use crate::error::CoreError;
+use crate::providers::configure_hidden_tokio_command;
 use crate::schema::{ProviderId, TelemetrySource};
 use crate::store::{MergeMode, ProviderSnapshot, StoredWindow};
 
@@ -21,6 +24,38 @@ struct AgyStatusLineBucket {
     reset_in_seconds: Option<i64>,
     #[serde(default)]
     disabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct AgyUsageCliResponse {
+    status: Option<String>,
+    command: Option<AgyUsageCommand>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AgyUsageCommand {
+    data: Option<AgyUsageData>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AgyUsageData {
+    #[serde(default)]
+    groups: Vec<AgyUsageGroup>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AgyUsageGroup {
+    name: Option<String>,
+    #[serde(default)]
+    buckets: Vec<AgyUsageBucket>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AgyUsageBucket {
+    id: Option<String>,
+    window: Option<String>,
+    remaining_fraction: Option<f64>,
+    reset_time: Option<String>,
 }
 
 /// Normalize a bucket ID prefix or group label into canonical `model_group`.
@@ -101,13 +136,7 @@ pub fn parse_agy_statusline(
         return Ok(None);
     }
 
-    // Sort deterministically: gemini before claude_gpt, 5h before 7d.
-    windows.sort_by(|a, b| {
-        a.model_group
-            .cmp(&b.model_group)
-            .then_with(|| a.window_minutes.cmp(&b.window_minutes))
-            .then_with(|| a.name.cmp(&b.name))
-    });
+    sort_agy_windows(&mut windows);
 
     Ok(Some(ProviderSnapshot {
         provider: ProviderId::Agy,
@@ -116,6 +145,118 @@ pub fn parse_agy_statusline(
         windows,
         merge_mode: MergeMode::MergeBuckets,
     }))
+}
+
+/// Parse `agy usage --json` stdout into a [`ProviderSnapshot`].
+pub fn parse_agy_usage_json(
+    input: &str,
+    observed_at: DateTime<Utc>,
+) -> Result<ProviderSnapshot, CoreError> {
+    let parsed: AgyUsageCliResponse = serde_json::from_str(input)?;
+    if let Some(status) = parsed.status.as_deref()
+        && !status.eq_ignore_ascii_case("SUCCESS")
+    {
+        return Err(CoreError::CommandFailed(format!(
+            "agy usage returned status '{status}'"
+        )));
+    }
+
+    let data = parsed
+        .command
+        .and_then(|c| c.data)
+        .ok_or_else(|| CoreError::Parse("missing command.data in agy usage output".to_string()))?;
+
+    let mut windows = Vec::new();
+    for group in data.groups {
+        let group_fallback = group.name.as_deref().map(normalize_model_group);
+        for bucket in group.buckets {
+            let Some(remaining_fraction) = bucket.remaining_fraction else {
+                continue;
+            };
+            let used_pct = (1.0 - remaining_fraction).clamp(0.0, 1.0) * 100.0;
+
+            let (id_group, id_name, id_mins) = bucket
+                .id
+                .as_deref()
+                .map(parse_bucket_identity)
+                .unwrap_or((None, "quota".to_string(), None));
+
+            let (name, window_minutes) = match bucket.window.as_deref() {
+                Some(w) => normalize_window_label(w),
+                None => (id_name, id_mins),
+            };
+            let model_group = id_group.or_else(|| group_fallback.clone());
+            let resets_at =
+                parse_reset_time_or_seconds(bucket.reset_time.as_deref(), None, observed_at);
+
+            windows.push(StoredWindow {
+                name,
+                model_group,
+                window_minutes,
+                used_pct,
+                resets_at,
+            });
+        }
+    }
+
+    if windows.is_empty() {
+        return Err(CoreError::Parse(
+            "agy usage --json returned no quota buckets".to_string(),
+        ));
+    }
+
+    sort_agy_windows(&mut windows);
+
+    Ok(ProviderSnapshot {
+        provider: ProviderId::Agy,
+        source: TelemetrySource::CliJson,
+        observed_at,
+        windows,
+        merge_mode: MergeMode::ReplaceWindows,
+    })
+}
+
+/// Run `agy usage --json` as a bounded zero-token child process.
+pub async fn refresh_agy_cli_json(timeout: Duration) -> Result<ProviderSnapshot, CoreError> {
+    let bin = which::which("agy").map_err(|_| {
+        CoreError::ProviderUnavailable(
+            "agy CLI not found on PATH; install Antigravity CLI to refresh agy quotas".to_string(),
+        )
+    })?;
+
+    let mut cmd = tokio::process::Command::new(bin);
+    configure_hidden_tokio_command(&mut cmd);
+    cmd.args(["usage", "--json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let child = cmd.spawn()?;
+    let output = tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .map_err(|_| CoreError::Timeout(timeout.as_secs()))??;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(CoreError::CommandFailed(format!(
+            "agy usage --json exited with {}: {}",
+            output.status,
+            stderr.trim()
+        )));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_agy_usage_json(&stdout, Utc::now())
+}
+
+fn sort_agy_windows(windows: &mut [StoredWindow]) {
+    windows.sort_by(|a, b| {
+        a.model_group
+            .cmp(&b.model_group)
+            .then_with(|| a.window_minutes.cmp(&b.window_minutes))
+            .then_with(|| a.name.cmp(&b.name))
+    });
 }
 
 fn parse_reset_time_or_seconds(
@@ -130,7 +271,7 @@ fn parse_reset_time_or_seconds(
         return Some(dt.with_timezone(&Utc));
     }
 
-    reset_in_seconds.map(|secs| observed_at + Duration::seconds(secs.max(0)))
+    reset_in_seconds.map(|secs| observed_at + ChronoDuration::seconds(secs.max(0)))
 }
 
 #[cfg(test)]
@@ -174,5 +315,32 @@ mod tests {
         let now = Utc.with_ymd_and_hms(2026, 12, 10, 22, 0, 0).unwrap();
         let snap = parse_agy_statusline(&fixture("statusline_startup_no_quota.json"), now).unwrap();
         assert!(snap.is_none());
+    }
+
+    #[test]
+    fn parses_agy_usage_json_fixture() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 10, 22, 14, 55).unwrap();
+        let snap = parse_agy_usage_json(&fixture("usage_json.json"), now).unwrap();
+
+        assert_eq!(snap.provider, ProviderId::Agy);
+        assert_eq!(snap.source, TelemetrySource::CliJson);
+        assert_eq!(snap.merge_mode, MergeMode::ReplaceWindows);
+        assert_eq!(snap.windows.len(), 4);
+
+        // Sorted: claude_gpt (5h, 7d) then gemini (5h, 7d)
+        assert_eq!(snap.windows[0].model_group.as_deref(), Some("claude_gpt"));
+        assert_eq!(snap.windows[0].name, "5h");
+        assert_eq!(snap.windows[0].used_pct, 0.0);
+        assert_eq!(snap.windows[0].resets_at, None);
+
+        assert_eq!(snap.windows[2].model_group.as_deref(), Some("gemini"));
+        assert_eq!(snap.windows[2].name, "5h");
+        assert!((snap.windows[2].used_pct - 18.0).abs() < 1e-6);
+        assert!(snap.windows[2].resets_at.is_some());
+
+        assert_eq!(snap.windows[3].model_group.as_deref(), Some("gemini"));
+        assert_eq!(snap.windows[3].name, "7d");
+        assert!((snap.windows[3].used_pct - 42.0).abs() < 1e-6);
+        assert!(snap.windows[3].resets_at.is_some());
     }
 }

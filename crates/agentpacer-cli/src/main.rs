@@ -114,8 +114,13 @@ fn main() {
             uninstall,
         } => commands::setup::run(target, dry_run, uninstall),
         Commands::Doctor { json } => commands::doctor::run(json),
-        Commands::Refresh { .. } | Commands::Serve { .. } => {
-            eprintln!("This subcommand is scheduled for Phase 2/3 per docs/SPEC.md.");
+        Commands::Refresh {
+            provider,
+            force,
+            json,
+        } => commands::refresh::run(provider.map(Into::into), force, json),
+        Commands::Serve { .. } => {
+            eprintln!("`agentpacer serve` is scheduled for Phase 3 per docs/SPEC.md.");
             2
         }
     };

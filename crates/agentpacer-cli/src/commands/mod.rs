@@ -1,5 +1,6 @@
 pub mod doctor;
 pub mod ingest;
+pub mod refresh;
 pub mod setup;
 pub mod status;
 

@@ -1,18 +1,39 @@
-use agentpacer_core::paths::{app_data_dir, codex_sessions_dir};
+use agentpacer_core::config::AppConfig;
+use agentpacer_core::paths::{app_config_dir, app_data_dir, codex_sessions_dir, config_file_path};
 use agentpacer_core::providers::codex::read_latest_codex_rollout;
-use agentpacer_core::schema::{Freshness, ProviderId, ProviderReport, UsageReport};
+use agentpacer_core::refresh::{RefreshManager, RefreshMode};
+use agentpacer_core::schema::{
+    Freshness, ProviderId, ProviderReport, TelemetrySource, UsageReport,
+};
 use agentpacer_core::store::StateStore;
 use chrono::Utc;
 
-/// Sync passive Codex rollout logs and display normalized usage (`--json` or human table).
+/// Sync passive Codex rollout logs (or trigger active refresh if `--refresh`) and display usage.
 pub fn run(json: bool, filter: Option<ProviderId>, refresh: bool) -> i32 {
-    if refresh {
-        eprintln!(
-            "Note: `--refresh` active refresh will be wired in Phase 2; showing cached/passive data."
-        );
-    }
-
     let store = StateStore::new(app_data_dir());
+
+    if refresh {
+        let rt = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => rt,
+            Err(err) => {
+                eprintln!("Failed to initialize async runtime: {err}");
+                return 1;
+            }
+        };
+        let cfg = AppConfig::load_from(&config_file_path(&app_config_dir())).unwrap_or_default();
+        let mgr = RefreshManager::from_config(store, &cfg);
+        let targets = filter.map(|p| vec![p]);
+        return match rt.block_on(mgr.refresh(targets, RefreshMode::Auto)) {
+            Ok((report, _)) => emit_report(&report, json),
+            Err(err) => {
+                eprintln!("Refresh failed: {err}");
+                1
+            }
+        };
+    }
 
     if matches!(filter, None | Some(ProviderId::Codex))
         && let Some(sessions_dir) = codex_sessions_dir()
@@ -30,8 +51,12 @@ pub fn run(json: bool, filter: Option<ProviderId>, refresh: bool) -> i32 {
     };
 
     let report = state.to_usage_report(Utc::now(), filter);
+    emit_report(&report, json)
+}
+
+fn emit_report(report: &UsageReport, json: bool) -> i32 {
     if json {
-        match serde_json::to_string_pretty(&report) {
+        match serde_json::to_string_pretty(report) {
             Ok(out) => {
                 println!("{out}");
                 0
@@ -42,7 +67,7 @@ pub fn run(json: bool, filter: Option<ProviderId>, refresh: bool) -> i32 {
             }
         }
     } else {
-        print_table(&report);
+        print_table(report);
         0
     }
 }
@@ -64,11 +89,11 @@ fn print_provider_rows(p: &ProviderReport) {
     let source = p
         .source
         .map(|s| match s {
-            agentpacer_core::schema::TelemetrySource::Statusline => "statusline",
-            agentpacer_core::schema::TelemetrySource::SessionLog => "session_log",
-            agentpacer_core::schema::TelemetrySource::Rpc => "rpc",
-            agentpacer_core::schema::TelemetrySource::CliJson => "cli_json",
-            agentpacer_core::schema::TelemetrySource::CliPty => "cli_pty",
+            TelemetrySource::Statusline => "statusline",
+            TelemetrySource::SessionLog => "session_log",
+            TelemetrySource::Rpc => "rpc",
+            TelemetrySource::CliJson => "cli_json",
+            TelemetrySource::CliPty => "cli_pty",
         })
         .unwrap_or("-");
 
