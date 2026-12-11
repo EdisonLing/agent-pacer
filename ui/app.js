@@ -13,6 +13,7 @@
   let apiBase = DEFAULT_BASE;
   let lastReport = null;
   let eventSource = null;
+  let agyThirdPartyExpanded = false;
 
   const providersEl = document.getElementById("providers");
   const refreshBtn = document.getElementById("refresh-btn");
@@ -92,6 +93,50 @@
     return "ok";
   }
 
+  function renderWindowRow(w) {
+    const row = document.createElement("div");
+    row.className = "window-row";
+
+    const meta = document.createElement("div");
+    meta.className = "window-meta";
+
+    const label = document.createElement("span");
+    label.className = "window-label";
+    label.textContent = formatWindowLabel(w);
+
+    const remaining = Math.max(
+      0,
+      Math.min(100, w.remaining_pct ?? 100 - w.used_pct)
+    );
+    const usedRounded = Math.round(w.used_pct);
+
+    const stats = document.createElement("span");
+    stats.className = "window-stats";
+    if (w.resets_at) {
+      stats.title = `${usedRounded}% used · Local reset: ${new Date(
+        w.resets_at
+      ).toLocaleString()}`;
+    } else {
+      stats.title = `${usedRounded}% used`;
+    }
+
+    const pctStrong = document.createElement("strong");
+    pctStrong.textContent = `${Math.round(remaining)}% left`;
+    stats.append(pctStrong, document.createTextNode(` · ${formatCountdown(w)}`));
+
+    meta.append(label, stats);
+
+    const track = document.createElement("div");
+    track.className = "bar-track";
+    const fill = document.createElement("div");
+    fill.className = `bar-fill ${barClass(remaining)}`;
+    fill.style.width = `${remaining}%`;
+    track.append(fill);
+
+    row.append(meta, track);
+    return row;
+  }
+
   function renderReport(report) {
     lastReport = report;
     providersEl.innerHTML = "";
@@ -123,48 +168,63 @@
         continue;
       }
 
-      for (const w of p.windows) {
-        const row = document.createElement("div");
-        row.className = "window-row";
+      const isAgy = p.provider === "agy";
+      const primaryWindows = isAgy
+        ? p.windows.filter((w) => w.model_group !== "claude_gpt")
+        : p.windows;
+      const extraWindows = isAgy
+        ? p.windows.filter((w) => w.model_group === "claude_gpt")
+        : [];
 
-        const meta = document.createElement("div");
-        meta.className = "window-meta";
+      for (const w of primaryWindows) {
+        card.append(renderWindowRow(w));
+      }
 
-        const label = document.createElement("span");
-        label.className = "window-label";
-        label.textContent = formatWindowLabel(w);
+      if (extraWindows.length > 0) {
+        const extraSection = document.createElement("div");
+        extraSection.className = "extra-section";
 
-        const remaining = Math.max(
-          0,
-          Math.min(100, w.remaining_pct ?? 100 - w.used_pct)
+        const toggleBtn = document.createElement("button");
+        toggleBtn.type = "button";
+        toggleBtn.className = "expand-toggle";
+        toggleBtn.setAttribute("aria-expanded", String(agyThirdPartyExpanded));
+
+        const toggleLabel = document.createElement("span");
+        toggleLabel.textContent = `${
+          agyThirdPartyExpanded ? "▾" : "▸"
+        } Claude & GPT models`;
+
+        const minLeft = Math.round(
+          Math.min(
+            ...extraWindows.map((w) =>
+              Math.max(0, Math.min(100, w.remaining_pct ?? 100 - w.used_pct))
+            )
+          )
         );
-        const usedRounded = Math.round(w.used_pct);
+        const toggleSummary = document.createElement("span");
+        toggleSummary.className = "expand-summary";
+        toggleSummary.textContent = agyThirdPartyExpanded
+          ? "Hide"
+          : `${minLeft}% left`;
 
-        const stats = document.createElement("span");
-        stats.className = "window-stats";
-        if (w.resets_at) {
-          stats.title = `${usedRounded}% used · Local reset: ${new Date(
-            w.resets_at
-          ).toLocaleString()}`;
-        } else {
-          stats.title = `${usedRounded}% used`;
+        toggleBtn.append(toggleLabel, toggleSummary);
+        toggleBtn.addEventListener("click", () => {
+          agyThirdPartyExpanded = !agyThirdPartyExpanded;
+          if (lastReport) renderReport(lastReport);
+        });
+
+        extraSection.append(toggleBtn);
+
+        if (agyThirdPartyExpanded) {
+          const extraList = document.createElement("div");
+          extraList.className = "extra-windows";
+          for (const w of extraWindows) {
+            extraList.append(renderWindowRow(w));
+          }
+          extraSection.append(extraList);
         }
 
-        const pctStrong = document.createElement("strong");
-        pctStrong.textContent = `${Math.round(remaining)}% left`;
-        stats.append(pctStrong, document.createTextNode(` · ${formatCountdown(w)}`));
-
-        meta.append(label, stats);
-
-        const track = document.createElement("div");
-        track.className = "bar-track";
-        const fill = document.createElement("div");
-        fill.className = `bar-fill ${barClass(remaining)}`;
-        fill.style.width = `${remaining}%`;
-        track.append(fill);
-
-        row.append(meta, track);
-        card.append(row);
+        card.append(extraSection);
       }
 
       providersEl.append(card);
