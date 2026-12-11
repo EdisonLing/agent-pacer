@@ -15,7 +15,7 @@
         "width": 440,
         "height": 580,
         "minWidth": 210,
-        "minHeight": 240,
+        "minHeight": 120,
         "center": true,
         "decorations": true,
         "resizable": true,

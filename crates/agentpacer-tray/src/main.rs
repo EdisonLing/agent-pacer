@@ -1,5 +1,5 @@
 //! Native Tauri 2 system tray app opening a standalone AgentPacer window (close-to-tray).
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 use std::collections::HashSet;
 use std::net::TcpListener;

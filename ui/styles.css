@@ -475,3 +475,103 @@ html.overlay-mode.ring-mode .providers {
     display: none;
   }
 }
+
+@media (min-aspect-ratio: 101/100) {
+  .providers {
+    flex-direction: row;
+    align-items: stretch;
+    overflow-x: auto;
+    overflow-y: hidden;
+    gap: clamp(6px, 1.4vw, 16px);
+    padding-right: 0;
+  }
+
+  html.overlay-mode .providers {
+    overflow: hidden;
+    gap: clamp(5px, 1vw, 12px);
+  }
+
+  .card {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow-y: auto;
+    padding: clamp(6px, 2vh, 18px) clamp(8px, 1.6vw, 18px);
+    gap: clamp(4px, 1.2vh, 12px);
+  }
+
+  html.ring-mode .card {
+    padding: clamp(5px, 1.6vh, 14px) clamp(6px, 1.3vw, 16px);
+    gap: clamp(4px, 1vh, 10px);
+  }
+
+  .rings-grid {
+    flex-wrap: nowrap;
+    gap: clamp(4px, 1vw, 14px);
+  }
+
+  .ring-item {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .ring-wrap {
+    width: clamp(34px, min(28vh, 11vw), 78px);
+    height: clamp(34px, min(28vh, 11vw), 78px);
+  }
+
+  .ring-value {
+    font-size: clamp(9.5px, min(6.5vh, 2.2vw), 15px);
+  }
+
+  .ring-label {
+    font-size: clamp(9px, min(5.5vh, 1.8vw), 13px);
+  }
+
+  .ring-time {
+    font-size: clamp(8.5px, min(5vh, 1.6vw), 11.5px);
+  }
+
+  .window-meta {
+    gap: 4px;
+    font-size: clamp(10px, min(5.5vh, 1.55vw), 14px);
+  }
+
+  .window-stats {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+@media (min-aspect-ratio: 101/100) and (max-width: 720px) {
+  .pill {
+    display: none;
+  }
+}
+
+@media (max-height: 220px) {
+  .shell {
+    padding: 6px 8px;
+    gap: 6px;
+  }
+
+  .brand h1 {
+    font-size: 13px;
+  }
+
+  .action-btn,
+  .refresh-btn {
+    padding: 3px 8px;
+    font-size: 11px;
+  }
+
+  .provider-name {
+    font-size: clamp(11px, 6.5vh, 16px);
+  }
+}
+
+@media (max-height: 175px) {
+  .footer {
+    display: none;
+  }
+}
