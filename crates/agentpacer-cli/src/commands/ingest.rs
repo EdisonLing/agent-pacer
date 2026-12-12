@@ -1,4 +1,5 @@
 use std::io::{self, Read, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use agentpacer_core::config::AppConfig;
@@ -69,11 +70,67 @@ fn run_passthrough(provider: IngestProviderArg, command_line: &str, raw_stdin: &
     }
 }
 
+fn is_windows_wsl_bash_stub(path: &Path) -> bool {
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    lower.contains("\\system32\\")
+        || lower.contains("/system32/")
+        || lower.contains("\\windowsapps\\")
+        || lower.contains("/windowsapps/")
+}
+
+#[cfg(windows)]
+fn resolve_windows_git_bash() -> Option<std::path::PathBuf> {
+    if let Some(explicit) = std::env::var_os("CLAUDE_CODE_GIT_BASH_PATH") {
+        let p = std::path::PathBuf::from(explicit);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+
+    if let Ok(git_exe) = which::which("git") {
+        for ancestor in git_exe.ancestors().skip(1) {
+            for rel in ["bin\\bash.exe", "usr\\bin\\bash.exe"] {
+                let candidate = ancestor.join(rel);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+
+    for env_key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+        if let Some(base) = std::env::var_os(env_key) {
+            let root = std::path::PathBuf::from(base);
+            for rel in [
+                "Git\\bin\\bash.exe",
+                "Git\\usr\\bin\\bash.exe",
+                "Programs\\Git\\bin\\bash.exe",
+                "Programs\\Git\\usr\\bin\\bash.exe",
+            ] {
+                let candidate = root.join(rel);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+
+    if let Ok(matches) = which::which_all("bash") {
+        for p in matches {
+            if !is_windows_wsl_bash_stub(&p) {
+                return Some(p);
+            }
+        }
+    }
+
+    None
+}
+
 fn build_shell_command(provider: IngestProviderArg, command_line: &str) -> Command {
     #[cfg(windows)]
     {
         if matches!(provider, IngestProviderArg::Claude)
-            && let Ok(bash_path) = which::which("bash")
+            && let Some(bash_path) = resolve_windows_git_bash()
         {
             let mut cmd = Command::new(bash_path);
             cmd.args(["-c", command_line]);
@@ -89,5 +146,25 @@ fn build_shell_command(provider: IngestProviderArg, command_line: &str) -> Comma
         let mut cmd = Command::new("sh");
         cmd.args(["-c", command_line]);
         cmd
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::is_windows_wsl_bash_stub;
+
+    #[test]
+    fn identifies_windows_wsl_bash_stubs() {
+        assert!(is_windows_wsl_bash_stub(Path::new(
+            r"C:\Windows\System32\bash.exe"
+        )));
+        assert!(is_windows_wsl_bash_stub(Path::new(
+            r"C:\Users\<user>\AppData\Local\Microsoft\WindowsApps\bash.exe"
+        )));
+        assert!(!is_windows_wsl_bash_stub(Path::new(
+            r"C:\Program Files\Git\bin\bash.exe"
+        )));
     }
 }

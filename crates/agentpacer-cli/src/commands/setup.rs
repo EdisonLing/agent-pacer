@@ -32,12 +32,27 @@ fn self_ingest_command(subprovider: &str, posix_slashes: bool) -> String {
     let exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| "agentpacer".to_string());
+    format_ingest_command(&exe, subprovider, posix_slashes)
+}
+
+fn format_ingest_command(exe: &str, subprovider: &str, posix_slashes: bool) -> String {
     let formatted = if posix_slashes {
         exe.replace('\\', "/")
     } else {
-        exe
+        exe.to_string()
     };
-    format!("\"{formatted}\" ingest {subprovider}")
+    let needs_quotes = formatted.chars().any(|c| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '&' | '|' | '<' | '>' | '^' | '(' | ')' | '"' | '\'' | ';' | '$' | '%'
+            )
+    });
+    if needs_quotes {
+        format!("\"{formatted}\" ingest {subprovider}")
+    } else {
+        format!("{formatted} ingest {subprovider}")
+    }
 }
 
 fn read_json_object(path: &Path) -> Result<serde_json::Map<String, Value>, String> {
@@ -279,5 +294,38 @@ fn setup_autostart(dry_run: bool, uninstall: bool) -> Result<(), String> {
             "Autostart setup is currently implemented for Windows Run registry keys; on macOS/Linux add `agentpacer-tray` to your desktop session autostart."
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_ingest_command;
+
+    #[test]
+    fn omits_quotes_when_path_has_no_spaces_or_shell_metacharacters() {
+        assert_eq!(
+            format_ingest_command(r"C:\tools\agentpacer\agentpacer.exe", "agy", false),
+            r"C:\tools\agentpacer\agentpacer.exe ingest agy"
+        );
+        assert_eq!(
+            format_ingest_command(r"C:\tools\agentpacer\agentpacer.exe", "claude", true),
+            "C:/tools/agentpacer/agentpacer.exe ingest claude"
+        );
+    }
+
+    #[test]
+    fn quotes_path_when_spaces_are_present() {
+        assert_eq!(
+            format_ingest_command(r"C:\Program Files\AgentPacer\agentpacer.exe", "agy", false),
+            r#""C:\Program Files\AgentPacer\agentpacer.exe" ingest agy"#
+        );
+        assert_eq!(
+            format_ingest_command(
+                r"C:\Program Files\AgentPacer\agentpacer.exe",
+                "claude",
+                true
+            ),
+            r#""C:/Program Files/AgentPacer/agentpacer.exe" ingest claude"#
+        );
     }
 }
