@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use agentpacer_core::config::AppConfig;
 use agentpacer_core::paths::{app_config_dir, app_data_dir, config_file_path};
-use agentpacer_core::schema::{ProviderStatus, QuotaWindow, UsageReport};
+use agentpacer_core::schema::{ProviderId, ProviderStatus, QuotaWindow, UsageReport};
 use agentpacer_core::store::StateStore;
 use agentpacer_server::{ServerConfig, serve};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -28,8 +28,16 @@ struct OverlayState {
     menu_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
 }
 
+const RESET_AUTO_REFRESH_GRACE_SECS: i64 = 15;
+
 #[derive(Default)]
 struct RingModeState {
+    enabled: AtomicBool,
+    menu_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+}
+
+#[derive(Default)]
+struct AutoRefreshState {
     enabled: AtomicBool,
     menu_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
 }
@@ -47,6 +55,16 @@ fn set_overlay_mode(app: tauri::AppHandle, enabled: bool) {
 #[tauri::command]
 fn set_ring_mode(app: tauri::AppHandle, enabled: bool) {
     apply_ring_mode(&app, enabled);
+}
+
+#[tauri::command]
+fn get_auto_refresh_on_reset(state: tauri::State<'_, AutoRefreshState>) -> bool {
+    state.enabled.load(Ordering::SeqCst)
+}
+
+#[tauri::command]
+fn set_auto_refresh_on_reset(app: tauri::AppHandle, enabled: bool) {
+    apply_auto_refresh_on_reset(&app, enabled);
 }
 
 fn parse_port_arg(default_port: u16) -> u16 {
@@ -88,10 +106,16 @@ fn main() {
         });
     }
 
+    let initial_auto_refresh = cfg.auto_refresh_on_reset;
+
     tauri::Builder::default()
         .manage(TrayPort(port))
         .manage(OverlayState::default())
         .manage(RingModeState::default())
+        .manage(AutoRefreshState {
+            enabled: AtomicBool::new(initial_auto_refresh),
+            menu_item: Mutex::new(None),
+        })
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             let state = app.state::<OverlayState>();
             if state.enabled.load(Ordering::SeqCst) {
@@ -104,7 +128,9 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             server_base_url,
             set_overlay_mode,
-            set_ring_mode
+            set_ring_mode,
+            get_auto_refresh_on_reset,
+            set_auto_refresh_on_reset
         ])
         .setup(move |app| {
             let open_item = MenuItem::with_id(app, "open", "Open AgentPacer", true, None::<&str>)?;
@@ -112,6 +138,14 @@ fn main() {
                 CheckMenuItem::with_id(app, "overlay", "Overlay Mode", true, false, None::<&str>)?;
             let rings_item =
                 CheckMenuItem::with_id(app, "rings", "Ring Gauges", true, false, None::<&str>)?;
+            let auto_refresh_item = CheckMenuItem::with_id(
+                app,
+                "auto_refresh",
+                "Auto-Refresh on Reset",
+                true,
+                initial_auto_refresh,
+                None::<&str>,
+            )?;
             let refresh_item =
                 MenuItem::with_id(app, "refresh", "Refresh Now", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
@@ -121,6 +155,7 @@ fn main() {
                     &open_item,
                     &overlay_item,
                     &rings_item,
+                    &auto_refresh_item,
                     &refresh_item,
                     &quit_item,
                 ],
@@ -131,6 +166,9 @@ fn main() {
             }
             if let Ok(mut guard) = app.state::<RingModeState>().menu_item.lock() {
                 *guard = Some(rings_item);
+            }
+            if let Ok(mut guard) = app.state::<AutoRefreshState>().menu_item.lock() {
+                *guard = Some(auto_refresh_item);
             }
 
             let icon = Image::from_bytes(include_bytes!("../icons/icon.png"))?;
@@ -161,6 +199,13 @@ fn main() {
                     "rings" => {
                         let next = !app.state::<RingModeState>().enabled.load(Ordering::SeqCst);
                         apply_ring_mode(app, next);
+                    }
+                    "auto_refresh" => {
+                        let next = !app
+                            .state::<AutoRefreshState>()
+                            .enabled
+                            .load(Ordering::SeqCst);
+                        apply_auto_refresh_on_reset(app, next);
                     }
                     "refresh" => {
                         let is_overlay = app.state::<OverlayState>().enabled.load(Ordering::SeqCst);
@@ -336,12 +381,62 @@ fn apply_ring_mode(app: &tauri::AppHandle, enabled: bool) {
     let _ = app.emit("ring-mode-changed", enabled);
 }
 
+fn apply_auto_refresh_on_reset(app: &tauri::AppHandle, enabled: bool) {
+    let state = app.state::<AutoRefreshState>();
+    state.enabled.store(enabled, Ordering::SeqCst);
+    if let Ok(guard) = state.menu_item.lock()
+        && let Some(item) = guard.as_ref()
+    {
+        let _ = item.set_checked(enabled);
+    }
+
+    let cfg_path = config_file_path(&app_config_dir());
+    if let Ok(mut cfg) = AppConfig::load_from(&cfg_path) {
+        cfg.auto_refresh_on_reset = enabled;
+        let _ = cfg.save_to(&cfg_path);
+    }
+
+    let _ = app.emit("auto-refresh-changed", enabled);
+}
+
+fn collect_reset_auto_refresh_providers(
+    report: &UsageReport,
+    now: DateTime<Utc>,
+    grace_secs: i64,
+    already_refreshed: &mut HashSet<String>,
+) -> Vec<ProviderId> {
+    let mut providers = Vec::new();
+    for p in &report.providers {
+        if p.status == ProviderStatus::Unavailable {
+            continue;
+        }
+        let mut triggered = false;
+        for w in &p.windows {
+            if w.reset_passed
+                && w.resets_at
+                    .is_some_and(|r| (now - r).num_seconds() >= grace_secs)
+            {
+                let key = window_key(p.provider.to_string(), w);
+                if already_refreshed.insert(key) {
+                    triggered = true;
+                }
+            }
+        }
+        if triggered {
+            providers.push(p.provider);
+        }
+    }
+    providers
+}
+
 /// Purely local-timer loop (zero CLI or vendor network calls): refreshes the countdown-first
-/// taskbar tooltip and emits deduplicated reset/threshold alerts from cached `state.json`.
+/// taskbar tooltip, emits deduplicated reset/threshold alerts from cached `state.json`, and
+/// requests a single verification refresh ~15s after a reset when visible & enabled.
 fn spawn_local_tooltip_and_alert_loop(app: tauri::AppHandle, store: StateStore, cfg: AppConfig) {
     std::thread::spawn(move || {
         let mut notified_resets: HashSet<String> = HashSet::new();
         let mut notified_thresholds: HashSet<String> = HashSet::new();
+        let mut refreshed_resets: HashSet<String> = HashSet::new();
 
         // Seed already-passed resets on startup so stale past resets do not spam on boot.
         if let Ok(state) = store.load() {
@@ -349,23 +444,45 @@ fn spawn_local_tooltip_and_alert_loop(app: tauri::AppHandle, store: StateStore, 
             for p in &report.providers {
                 for w in &p.windows {
                     if w.reset_passed {
-                        notified_resets.insert(window_key(p.provider.to_string(), w));
+                        let key = window_key(p.provider.to_string(), w);
+                        notified_resets.insert(key.clone());
+                        refreshed_resets.insert(key);
                     }
                 }
             }
         }
 
         loop {
-            std::thread::sleep(Duration::from_secs(30));
+            std::thread::sleep(Duration::from_secs(15));
 
             let Ok(state) = store.load() else {
                 continue;
             };
-            let report = state.to_usage_report(Utc::now(), None);
+            let now = Utc::now();
+            let report = state.to_usage_report(now, None);
 
             if let Some(tray) = app.tray_by_id("main") {
                 let tooltip = build_tray_tooltip(&report);
                 let _ = tray.set_tooltip(Some(&tooltip));
+            }
+
+            let auto_refresh_enabled = app
+                .state::<AutoRefreshState>()
+                .enabled
+                .load(Ordering::SeqCst);
+            let window_visible = app.get_webview_window("main").is_some_and(|w| {
+                w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false)
+            });
+            if auto_refresh_enabled && window_visible {
+                let providers = collect_reset_auto_refresh_providers(
+                    &report,
+                    now,
+                    RESET_AUTO_REFRESH_GRACE_SECS,
+                    &mut refreshed_resets,
+                );
+                if !providers.is_empty() {
+                    let _ = app.emit("reset-auto-refresh", providers);
+                }
             }
 
             for p in &report.providers {
@@ -432,6 +549,14 @@ fn format_window_label(w: &QuotaWindow) -> String {
     }
 }
 
+fn display_remaining_pct(w: &QuotaWindow) -> f64 {
+    if w.reset_passed {
+        100.0
+    } else {
+        w.remaining_pct
+    }
+}
+
 /// Build a concise countdown-first taskbar tooltip showing % remaining (kept <= 120 chars).
 fn build_tray_tooltip(report: &UsageReport) -> String {
     let mut parts = Vec::new();
@@ -439,16 +564,20 @@ fn build_tray_tooltip(report: &UsageReport) -> String {
         if let Some(best) = p
             .windows
             .iter()
-            .min_by(|a, b| a.remaining_pct.total_cmp(&b.remaining_pct))
+            .min_by(|a, b| display_remaining_pct(a).total_cmp(&display_remaining_pct(b)))
         {
-            let countdown = best
-                .resets_in_human
-                .as_deref()
-                .map(|h| format!(" ({h})"))
-                .unwrap_or_default();
+            let rem = display_remaining_pct(best);
+            let countdown = if best.reset_passed {
+                " (reset)".to_string()
+            } else {
+                best.resets_in_human
+                    .as_deref()
+                    .map(|h| format!(" ({h})"))
+                    .unwrap_or_default()
+            };
             parts.push(format!(
                 "{} {} {:.0}% left{countdown}",
-                p.provider, best.name, best.remaining_pct
+                p.provider, best.name, rem
             ));
         }
     }
@@ -467,7 +596,15 @@ fn build_tray_tooltip(report: &UsageReport) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::is_cursor_inside_rect;
+    use std::collections::HashSet;
+
+    use agentpacer_core::schema::{
+        Freshness, ProviderId, ProviderReport, ProviderStatus, QuotaWindow, SCHEMA_VERSION,
+        UsageReport,
+    };
+    use chrono::{Duration as ChronoDuration, TimeZone, Utc};
+
+    use super::{build_tray_tooltip, collect_reset_auto_refresh_providers, is_cursor_inside_rect};
 
     #[test]
     fn cursor_rect_handles_inside_edges_outside_and_negative_coords() {
@@ -483,5 +620,140 @@ mod tests {
         // Secondary monitor to the left of primary display has negative X coordinates.
         assert!(is_cursor_inside_rect(-450.0, 120.0, -600, 50, 300, 250));
         assert!(!is_cursor_inside_rect(-250.0, 120.0, -600, 50, 300, 250));
+    }
+
+    #[test]
+    fn collect_reset_auto_refresh_respects_grace_and_fires_once_per_reset() {
+        let base = Utc.with_ymd_and_hms(2026, 12, 12, 5, 0, 0).unwrap();
+        let report = UsageReport {
+            schema_version: SCHEMA_VERSION,
+            generated_at: base,
+            providers: vec![
+                ProviderReport {
+                    provider: ProviderId::Claude,
+                    status: ProviderStatus::Ok,
+                    freshness: Freshness::ResetPassed,
+                    source: None,
+                    observed_at: Some(base - ChronoDuration::hours(1)),
+                    stale_seconds: Some(3600),
+                    windows: vec![QuotaWindow {
+                        name: "5h".to_string(),
+                        model_group: None,
+                        window_minutes: Some(300),
+                        used_pct: 90.0,
+                        remaining_pct: 10.0,
+                        resets_at: Some(base),
+                        resets_in_seconds: Some(0),
+                        resets_in_human: Some("reset passed".to_string()),
+                        reset_passed: true,
+                    }],
+                    error: None,
+                },
+                ProviderReport {
+                    provider: ProviderId::Codex,
+                    status: ProviderStatus::Unavailable,
+                    freshness: Freshness::Unavailable,
+                    source: None,
+                    observed_at: None,
+                    stale_seconds: None,
+                    windows: vec![QuotaWindow {
+                        name: "5h".to_string(),
+                        model_group: None,
+                        window_minutes: Some(300),
+                        used_pct: 50.0,
+                        remaining_pct: 50.0,
+                        resets_at: Some(base - ChronoDuration::minutes(1)),
+                        resets_in_seconds: Some(0),
+                        resets_in_human: Some("reset passed".to_string()),
+                        reset_passed: true,
+                    }],
+                    error: None,
+                },
+            ],
+        };
+
+        let mut seen = HashSet::new();
+
+        // Within 15s grace window -> nothing yet.
+        assert!(
+            collect_reset_auto_refresh_providers(
+                &report,
+                base + ChronoDuration::seconds(10),
+                15,
+                &mut seen,
+            )
+            .is_empty()
+        );
+
+        // At 15s past reset -> fires once for Claude only (Unavailable Codex skipped).
+        assert_eq!(
+            collect_reset_auto_refresh_providers(
+                &report,
+                base + ChronoDuration::seconds(15),
+                15,
+                &mut seen,
+            ),
+            vec![ProviderId::Claude]
+        );
+
+        // Calling again for the same resets_at -> never loops or re-fires.
+        assert!(
+            collect_reset_auto_refresh_providers(
+                &report,
+                base + ChronoDuration::seconds(60),
+                15,
+                &mut seen,
+            )
+            .is_empty()
+        );
+
+        // Subsequent cycle with a new resets_at triggers again once.
+        let mut next_report = report.clone();
+        let next_reset = base + ChronoDuration::hours(5);
+        next_report.providers[0].windows[0].resets_at = Some(next_reset);
+        assert_eq!(
+            collect_reset_auto_refresh_providers(
+                &next_report,
+                next_reset + ChronoDuration::seconds(20),
+                15,
+                &mut seen,
+            ),
+            vec![ProviderId::Claude]
+        );
+    }
+
+    #[test]
+    fn tray_tooltip_shows_optimistic_100_when_window_reset_passed() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 12, 5, 1, 0).unwrap();
+        let report = UsageReport {
+            schema_version: SCHEMA_VERSION,
+            generated_at: now,
+            providers: vec![ProviderReport {
+                provider: ProviderId::Agy,
+                status: ProviderStatus::Ok,
+                freshness: Freshness::ResetPassed,
+                source: None,
+                observed_at: Some(now - ChronoDuration::minutes(20)),
+                stale_seconds: Some(1200),
+                windows: vec![QuotaWindow {
+                    name: "5h".to_string(),
+                    model_group: Some("gemini".to_string()),
+                    window_minutes: Some(300),
+                    used_pct: 88.0,
+                    remaining_pct: 12.0,
+                    resets_at: Some(now - ChronoDuration::minutes(1)),
+                    resets_in_seconds: Some(0),
+                    resets_in_human: Some("reset passed".to_string()),
+                    reset_passed: true,
+                }],
+                error: None,
+            }],
+        };
+
+        let tooltip = build_tray_tooltip(&report);
+        assert!(
+            tooltip.contains("agy 5h 100% left (reset)"),
+            "unexpected tooltip: {tooltip}"
+        );
     }
 }

@@ -42,7 +42,14 @@
 
       <footer class="footer">
         <span id="generated-at">Zero-token local monitor</span>
-        <span class="hint">Close hides to tray</span>
+        <button
+          id="auto-refresh-btn"
+          class="footer-toggle"
+          type="button"
+          title="When on, verifies quota once ~15s after a reset while visible; when off, stays at optimistic 100% until passive hook or manual refresh"
+        >
+          Auto-refresh: On
+        </button>
       </footer>
     </div>
 

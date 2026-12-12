@@ -18,6 +18,7 @@ pub struct AppConfig {
     pub allowed_origins: Vec<String>,
     pub threshold_alert_pct: f64,
     pub reset_alerts_enabled: bool,
+    pub auto_refresh_on_reset: bool,
     pub claude_statusline_passthrough: Option<String>,
     pub agy_statusline_passthrough: Option<String>,
 }
@@ -32,6 +33,7 @@ impl Default for AppConfig {
             allowed_origins: Vec::new(),
             threshold_alert_pct: 85.0,
             reset_alerts_enabled: true,
+            auto_refresh_on_reset: true,
             claude_statusline_passthrough: None,
             agy_statusline_passthrough: None,
         }
@@ -106,10 +108,12 @@ mod tests {
 
         let default_cfg = AppConfig::load_from(&cfg_path).unwrap();
         assert_eq!(default_cfg, AppConfig::default());
+        assert!(default_cfg.auto_refresh_on_reset);
 
         let custom = AppConfig {
             port: 48000,
             allowed_origins: vec!["http://localhost:5173".to_string()],
+            auto_refresh_on_reset: false,
             claude_statusline_passthrough: Some("echo ok".to_string()),
             ..AppConfig::default()
         };
@@ -117,5 +121,15 @@ mod tests {
 
         let reloaded = AppConfig::load_from(&cfg_path).unwrap();
         assert_eq!(reloaded, custom);
+    }
+
+    #[test]
+    fn older_config_without_auto_refresh_defaults_to_true() {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        fs::write(&cfg_path, "port = 47821\nreset_alerts_enabled = true\n").unwrap();
+
+        let loaded = AppConfig::load_from(&cfg_path).unwrap();
+        assert!(loaded.auto_refresh_on_reset);
     }
 }

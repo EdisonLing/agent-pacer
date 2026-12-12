@@ -19,11 +19,13 @@
   let eventSource = null;
   let agyThirdPartyExpanded = false;
   let ringMode = localStorage.getItem(VIEW_STYLE_KEY) === "rings";
+  let autoRefreshOnReset = true;
 
   const providersEl = document.getElementById("providers");
   const viewBtn = document.getElementById("view-btn");
   const overlayBtn = document.getElementById("overlay-btn");
   const refreshBtn = document.getElementById("refresh-btn");
+  const autoRefreshBtn = document.getElementById("auto-refresh-btn");
   const btnLabel = refreshBtn.querySelector(".btn-label");
   const bannerEl = document.getElementById("status-banner");
   const sseDotEl = document.getElementById("sse-dot");
@@ -70,11 +72,15 @@
     return `${group} · ${w.name}`;
   }
 
+  function isWindowResetPassed(w, nowMs = Date.now()) {
+    return Boolean(w.reset_passed || (w.resets_at && Date.parse(w.resets_at) <= nowMs));
+  }
+
   function formatCountdown(w) {
     if (!w.resets_at) return "Unused";
-    if (w.reset_passed) return "Reset passed";
+    if (isWindowResetPassed(w)) return "Reset (unverified)";
     const secs = Math.max(0, Math.floor((Date.parse(w.resets_at) - Date.now()) / 1000));
-    if (secs <= 0) return "Reset passed";
+    if (secs <= 0) return "Reset (unverified)";
     if (secs < 60) return "Resets in < 1m";
     if (secs < 3600) return `Resets in ${Math.floor(secs / 60)}m`;
     if (secs < 86400) {
@@ -101,8 +107,9 @@
   }
 
   function renderWindowRow(w) {
+    const resetPassed = isWindowResetPassed(w);
     const row = document.createElement("div");
-    row.className = "window-row";
+    row.className = resetPassed ? "window-row reset-unverified" : "window-row";
 
     const meta = document.createElement("div");
     meta.className = "window-meta";
@@ -111,15 +118,18 @@
     label.className = "window-label";
     label.textContent = formatWindowLabel(w);
 
-    const remaining = Math.max(
+    const rawRemaining = Math.max(
       0,
       Math.min(100, w.remaining_pct ?? 100 - w.used_pct)
     );
+    const remaining = resetPassed ? 100 : rawRemaining;
     const usedRounded = Math.round(w.used_pct);
 
     const stats = document.createElement("span");
     stats.className = "window-stats";
-    if (w.resets_at) {
+    if (resetPassed) {
+      stats.title = `Reset passed — showing 100% optimistically (last observed: ${usedRounded}% used)`;
+    } else if (w.resets_at) {
       stats.title = `${usedRounded}% used · Local reset: ${new Date(
         w.resets_at
       ).toLocaleString()}`;
@@ -145,7 +155,7 @@
   }
 
   function compactCountdown(w) {
-    if (w.reset_passed) return "Reset";
+    if (isWindowResetPassed(w)) return "Reset";
     if (!w.resets_at) return "Unused";
     return formatCountdown(w).replace(/^Resets in /, "");
   }
@@ -157,21 +167,36 @@
     viewBtn.textContent = active ? "Bars" : "Rings";
   }
 
+  function applyAutoRefreshUi(enabled) {
+    autoRefreshOnReset = Boolean(enabled);
+    if (!autoRefreshBtn) return;
+    autoRefreshBtn.textContent = autoRefreshOnReset
+      ? "Auto-refresh: On"
+      : "Auto-refresh: Off";
+    autoRefreshBtn.classList.toggle("off", !autoRefreshOnReset);
+  }
+
   function renderWindowRing(w) {
     const svgNs = "http://www.w3.org/2000/svg";
-    const remaining = Math.max(
+    const resetPassed = isWindowResetPassed(w);
+    const rawRemaining = Math.max(
       0,
       Math.min(100, w.remaining_pct ?? 100 - w.used_pct)
     );
+    const remaining = resetPassed ? 100 : rawRemaining;
     const usedRounded = Math.round(w.used_pct);
     const labelText = formatWindowLabel(w);
     const countdownText = formatCountdown(w);
 
     const item = document.createElement("div");
-    item.className = "ring-item";
-    item.title = w.resets_at
-      ? `${labelText}: ${Math.round(remaining)}% left (${usedRounded}% used) · ${countdownText} (${new Date(w.resets_at).toLocaleString()})`
-      : `${labelText}: ${Math.round(remaining)}% left (${usedRounded}% used) · ${countdownText}`;
+    item.className = resetPassed ? "ring-item reset-unverified" : "ring-item";
+    if (resetPassed) {
+      item.title = `${labelText}: 100% left (optimistic reset; last observed: ${usedRounded}% used)`;
+    } else if (w.resets_at) {
+      item.title = `${labelText}: ${Math.round(remaining)}% left (${usedRounded}% used) · ${countdownText} (${new Date(w.resets_at).toLocaleString()})`;
+    } else {
+      item.title = `${labelText}: ${Math.round(remaining)}% left (${usedRounded}% used) · ${countdownText}`;
+    }
 
     const wrap = document.createElement("div");
     wrap.className = "ring-wrap";
@@ -293,7 +318,9 @@
         const minLeft = Math.round(
           Math.min(
             ...extraWindows.map((w) =>
-              Math.max(0, Math.min(100, w.remaining_pct ?? 100 - w.used_pct))
+              isWindowResetPassed(w)
+                ? 100
+                : Math.max(0, Math.min(100, w.remaining_pct ?? 100 - w.used_pct))
             )
           )
         );
@@ -358,6 +385,23 @@
     }
   }
 
+  async function refreshProvidersAuto(providers) {
+    if (!Array.isArray(providers) || providers.length === 0) return;
+    try {
+      const res = await fetch(`${apiBase}/v1/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ providers }),
+      });
+      if (res.ok) {
+        renderReport(await res.json());
+        showBanner(null);
+      }
+    } catch {
+      // Quietly keep optimistic 100% display if local service is busy/unreachable.
+    }
+  }
+
   async function triggerForceRefresh() {
     setRefreshing(true);
     showBanner(null);
@@ -407,6 +451,14 @@
     const invoke = window.__TAURI__?.core?.invoke;
     if (invoke) {
       void invoke("set_ring_mode", { enabled: ringMode });
+      try {
+        const enabled = await invoke("get_auto_refresh_on_reset");
+        applyAutoRefreshUi(enabled);
+      } catch {
+        applyAutoRefreshUi(true);
+      }
+    } else {
+      applyAutoRefreshUi(true);
     }
 
     await resolveApiBase();
@@ -424,6 +476,17 @@
         void tauriInvoke("set_ring_mode", { enabled: next });
       }
     });
+
+    if (autoRefreshBtn) {
+      autoRefreshBtn.addEventListener("click", () => {
+        const next = !autoRefreshOnReset;
+        applyAutoRefreshUi(next);
+        const tauriInvoke = window.__TAURI__?.core?.invoke;
+        if (tauriInvoke) {
+          void tauriInvoke("set_auto_refresh_on_reset", { enabled: next });
+        }
+      });
+    }
 
     overlayBtn.addEventListener("click", () => {
       const tauriInvoke = window.__TAURI__?.core?.invoke;
@@ -458,6 +521,14 @@
           if (lastReport) renderReport(lastReport);
         }
       });
+      await listen("auto-refresh-changed", (evt) => {
+        applyAutoRefreshUi(Boolean(evt.payload));
+      });
+      await listen("reset-auto-refresh", (evt) => {
+        if (Array.isArray(evt.payload) && evt.payload.length > 0) {
+          void refreshProvidersAuto(evt.payload);
+        }
+      });
       await listen("tray-opened", async () => {
         await fetchCached();
         void fetchLive();
@@ -468,10 +539,10 @@
       });
     }
 
-    // Purely local 30s countdown tick (zero network requests).
+    // Purely local 15s countdown tick (zero network requests).
     setInterval(() => {
       if (lastReport) renderReport(lastReport);
-    }, 30_000);
+    }, 15_000);
   }
 
   void init();

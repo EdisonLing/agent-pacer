@@ -179,7 +179,7 @@ Because the `/v1` surface is intentionally small (4 endpoints), it is documented
   - **Remaining time until reset by default** (`Resets in 3h 45m`, `Resets in 1d 22h`), with exact local clock timestamp available only as secondary hover detail
   - Freshness & source pill (`Observed 4m ago via statusline` or `Reset passed — refresh to verify`)
   - Manual **Refresh** button (with per-provider spinner & cooldown indicator)
-- **While Tray Stays Open:** Zero background polling—updates arrive via SSE from passive CLI hooks/Codex log watcher, plus the manual **Refresh** button (`POST /v1/refresh`).
+- **While Tray Stays Open (Hybrid Reset Handling & Toggle):** Zero periodic background polling—updates arrive via SSE from passive CLI hooks/Codex log watcher, plus the manual **Refresh** button (`POST /v1/refresh`). When a window's `resets_at` passes, the tray app and UI immediately show an optimistic **`100% left`** (`Reset (unverified)`). With **Auto-Refresh on Reset** enabled (on by default; toggleable in the window footer and tray menu, persisted in `config.toml`), a purely local timer fires **one single** targeted `POST /v1/refresh` for that provider `15s` after `resets_at` **only while the window or overlay is visible**; when toggled off or hidden in the tray, zero vendor refreshes run until the next passive hook or window open.
 - **Local-Timer Reset & Threshold Alerts:** Optional Windows desktop toast alerts fired from a purely local timer when `resets_at` passes (zero server requests), plus threshold alerts (e.g., `85%`) when passive capture or a refresh observes a crossing.
 
 #### 3.3.4 External Consumers (`superspace` MCP & Web Dashboards)

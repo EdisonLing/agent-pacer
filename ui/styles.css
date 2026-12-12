@@ -300,9 +300,39 @@ body {
 .footer {
   display: flex;
   justify-content: space-between;
+  align-items: center;
   font-size: clamp(11px, 1.4vmin, 13px);
   color: var(--muted);
   padding-top: 2px;
+}
+
+.footer-toggle {
+  background: transparent;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 5px;
+  padding: 2px 7px;
+  color: var(--text);
+  font-family: inherit;
+  font-size: clamp(10.5px, 1.3vmin, 12px);
+  cursor: pointer;
+}
+
+.footer-toggle:hover {
+  border-color: var(--accent);
+}
+
+.footer-toggle.off {
+  color: var(--muted);
+  opacity: 0.78;
+}
+
+.reset-unverified .bar-fill,
+.reset-unverified .ring-fill {
+  opacity: 0.72;
+}
+
+.reset-unverified .ring-time {
+  color: var(--accent);
 }
 
 html.overlay-mode,
