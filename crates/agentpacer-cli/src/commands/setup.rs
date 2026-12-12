@@ -328,4 +328,20 @@ mod tests {
             r#""C:/Program Files/AgentPacer/agentpacer.exe" ingest claude"#
         );
     }
+
+    #[test]
+    fn quotes_path_when_shell_metacharacters_are_present() {
+        assert_eq!(
+            format_ingest_command(r"C:\tools\dev(x64)\agentpacer.exe", "agy", false),
+            r#""C:\tools\dev(x64)\agentpacer.exe" ingest agy"#
+        );
+        assert_eq!(
+            format_ingest_command(r"C:\tools\a&b\agentpacer.exe", "agy", false),
+            r#""C:\tools\a&b\agentpacer.exe" ingest agy"#
+        );
+        assert_eq!(
+            format_ingest_command(r"C:\tools\%TEMP%\agentpacer.exe", "agy", false),
+            r#""C:\tools\%TEMP%\agentpacer.exe" ingest agy"#
+        );
+    }
 }

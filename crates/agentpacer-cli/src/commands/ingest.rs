@@ -78,6 +78,14 @@ fn is_windows_wsl_bash_stub(path: &Path) -> bool {
         || lower.contains("/windowsapps/")
 }
 
+fn pick_first_non_wsl_bash<I: IntoIterator<Item = std::path::PathBuf>>(
+    candidates: I,
+) -> Option<std::path::PathBuf> {
+    candidates
+        .into_iter()
+        .find(|p| !is_windows_wsl_bash_stub(p))
+}
+
 #[cfg(windows)]
 fn resolve_windows_git_bash() -> Option<std::path::PathBuf> {
     if let Some(explicit) = std::env::var_os("CLAUDE_CODE_GIT_BASH_PATH") {
@@ -115,15 +123,9 @@ fn resolve_windows_git_bash() -> Option<std::path::PathBuf> {
         }
     }
 
-    if let Ok(matches) = which::which_all("bash") {
-        for p in matches {
-            if !is_windows_wsl_bash_stub(&p) {
-                return Some(p);
-            }
-        }
-    }
-
-    None
+    which::which_all("bash")
+        .ok()
+        .and_then(pick_first_non_wsl_bash)
 }
 
 fn build_shell_command(provider: IngestProviderArg, command_line: &str) -> Command {
@@ -151,9 +153,9 @@ fn build_shell_command(provider: IngestProviderArg, command_line: &str) -> Comma
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
-    use super::is_windows_wsl_bash_stub;
+    use super::{is_windows_wsl_bash_stub, pick_first_non_wsl_bash};
 
     #[test]
     fn identifies_windows_wsl_bash_stubs() {
@@ -166,5 +168,24 @@ mod tests {
         assert!(!is_windows_wsl_bash_stub(Path::new(
             r"C:\Program Files\Git\bin\bash.exe"
         )));
+    }
+
+    #[test]
+    fn skips_wsl_stubs_and_picks_git_bash() {
+        let picked = pick_first_non_wsl_bash([
+            PathBuf::from(r"C:\Windows\System32\bash.exe"),
+            PathBuf::from(r"C:\Users\<user>\AppData\Local\Microsoft\WindowsApps\bash.exe"),
+            PathBuf::from(r"C:\Program Files\Git\bin\bash.exe"),
+        ]);
+        assert_eq!(
+            picked.as_deref(),
+            Some(Path::new(r"C:\Program Files\Git\bin\bash.exe"))
+        );
+
+        let only_stubs = pick_first_non_wsl_bash([
+            PathBuf::from(r"C:\Windows\System32\bash.exe"),
+            PathBuf::from(r"C:\Users\<user>\AppData\Local\Microsoft\WindowsApps\bash.exe"),
+        ]);
+        assert!(only_stubs.is_none());
     }
 }
