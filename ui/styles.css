@@ -22,7 +22,7 @@ html,
 body {
   width: 100%;
   height: 100%;
-  background: var(--bg);
+  background: transparent;
   color: var(--text);
   font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
   font-size: 13px;
@@ -35,14 +35,23 @@ body {
   display: flex;
   flex-direction: column;
   height: 100%;
-  padding: clamp(10px, 2.2vmin, 24px);
-  gap: clamp(8px, 1.6vh, 18px);
+  background: var(--bg);
+  border: 1px solid #293548;
+  border-radius: 10px;
+  padding: clamp(8px, 1.6vmin, 14px);
+  gap: clamp(6px, 1.2vh, 12px);
+  transition: background-color 0.2s ease, border-color 0.2s ease, opacity 0.2s ease;
 }
 
 .topbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  cursor: grab;
+}
+
+.topbar:active {
+  cursor: grabbing;
 }
 
 .brand {
@@ -94,6 +103,27 @@ body {
 .action-btn:hover:not(:disabled),
 .refresh-btn:hover:not(:disabled) {
   border-color: var(--accent);
+}
+
+.close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #1e293b;
+  color: var(--muted);
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: clamp(4px, 0.7vh, 8px) clamp(7px, 1vw, 10px);
+  font-size: clamp(12px, 1.6vmin, 15px);
+  line-height: 1;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.close-btn:hover {
+  color: #fecaca;
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.16);
 }
 
 .refresh-btn:disabled {
@@ -341,10 +371,9 @@ html.overlay-mode body {
 }
 
 html.overlay-mode .shell {
-  padding: 8px;
-  gap: 8px;
+  background: transparent;
+  border-color: transparent;
   opacity: 0.36;
-  transition: opacity 0.2s ease;
 }
 
 html.overlay-mode.overlay-hovered .shell {
@@ -355,12 +384,13 @@ html.overlay-mode .topbar,
 html.overlay-mode .footer,
 html.overlay-mode .pill,
 html.overlay-mode .expand-toggle {
-  display: none;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
 }
 
 html.overlay-mode .providers {
   overflow: hidden;
-  gap: clamp(6px, 1.2vh, 12px);
 }
 
 html.overlay-mode .card {
@@ -376,12 +406,84 @@ html.overlay-mode.overlay-hovered .card {
 }
 
 html.overlay-mode .extra-section {
-  border-top: none;
-  padding-top: 0;
+  border-top-color: transparent;
 }
 
 html.overlay-mode .bar-track {
   background: rgba(15, 23, 42, 0.6);
+}
+
+.resize-handle {
+  position: fixed;
+  z-index: 100;
+}
+
+.resize-n {
+  top: 0;
+  left: 8px;
+  right: 8px;
+  height: 4px;
+  cursor: ns-resize;
+}
+
+.resize-s {
+  bottom: 0;
+  left: 8px;
+  right: 8px;
+  height: 4px;
+  cursor: ns-resize;
+}
+
+.resize-e {
+  top: 8px;
+  bottom: 8px;
+  right: 0;
+  width: 4px;
+  cursor: ew-resize;
+}
+
+.resize-w {
+  top: 8px;
+  bottom: 8px;
+  left: 0;
+  width: 4px;
+  cursor: ew-resize;
+}
+
+.resize-ne {
+  top: 0;
+  right: 0;
+  width: 8px;
+  height: 8px;
+  cursor: nesw-resize;
+}
+
+.resize-nw {
+  top: 0;
+  left: 0;
+  width: 8px;
+  height: 8px;
+  cursor: nwse-resize;
+}
+
+.resize-se {
+  bottom: 0;
+  right: 0;
+  width: 8px;
+  height: 8px;
+  cursor: nwse-resize;
+}
+
+.resize-sw {
+  bottom: 0;
+  left: 0;
+  width: 8px;
+  height: 8px;
+  cursor: nesw-resize;
+}
+
+html.overlay-mode .resize-handle {
+  display: none;
 }
 
 .rings-grid {
@@ -471,21 +573,7 @@ html.overlay-mode .ring-track {
   stroke: rgba(15, 23, 42, 0.65);
 }
 
-html.overlay-mode.ring-mode .shell {
-  padding: 6px;
-  gap: 6px;
-}
-
-html.overlay-mode.ring-mode .providers {
-  gap: clamp(4px, 1vh, 10px);
-}
-
 @media (max-width: 300px) {
-  .shell {
-    padding: 8px;
-    gap: 8px;
-  }
-
   .topbar {
     flex-wrap: wrap;
     gap: 6px;
@@ -501,8 +589,13 @@ html.overlay-mode.ring-mode .providers {
     font-size: 11px;
   }
 
+  .close-btn {
+    padding: 4px 6px;
+    font-size: 11px;
+  }
+
   .pill {
-    display: none;
+    visibility: hidden;
   }
 }
 
@@ -518,7 +611,6 @@ html.overlay-mode.ring-mode .providers {
 
   html.overlay-mode .providers {
     overflow: hidden;
-    gap: clamp(5px, 1vw, 12px);
   }
 
   .card {
@@ -592,6 +684,11 @@ html.overlay-mode.ring-mode .providers {
   .action-btn,
   .refresh-btn {
     padding: 3px 8px;
+    font-size: 11px;
+  }
+
+  .close-btn {
+    padding: 3px 7px;
     font-size: 11px;
   }
 

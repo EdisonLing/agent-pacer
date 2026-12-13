@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Default capabilities for the AgentPacer desktop window","local":true,"windows":["main"],"permissions":["core:default","notification:default"]}}
+{"default":{"identifier":"default","description":"Default capabilities for the AgentPacer desktop window","local":true,"windows":["main"],"permissions":["core:default","core:window:allow-hide","core:window:allow-start-dragging","core:window:allow-start-resize-dragging","notification:default"]}}

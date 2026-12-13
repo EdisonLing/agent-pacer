@@ -22,9 +22,11 @@
   let autoRefreshOnReset = true;
 
   const providersEl = document.getElementById("providers");
+  const topbarEl = document.querySelector(".topbar");
   const viewBtn = document.getElementById("view-btn");
   const overlayBtn = document.getElementById("overlay-btn");
   const refreshBtn = document.getElementById("refresh-btn");
+  const closeBtn = document.getElementById("close-btn");
   const autoRefreshBtn = document.getElementById("auto-refresh-btn");
   const btnLabel = refreshBtn.querySelector(".btn-label");
   const bannerEl = document.getElementById("status-banner");
@@ -496,6 +498,45 @@
     });
 
     refreshBtn.addEventListener("click", () => void triggerForceRefresh());
+
+    if (closeBtn) {
+      closeBtn.addEventListener("click", () => {
+        const tauriInvoke = window.__TAURI__?.core?.invoke;
+        if (tauriInvoke) {
+          void tauriInvoke("hide_main_window");
+        }
+      });
+    }
+
+    if (topbarEl) {
+      topbarEl.addEventListener("mousedown", (evt) => {
+        if (evt.button !== 0 || evt.target.closest("button")) return;
+        const tauriInvoke = window.__TAURI__?.core?.invoke;
+        if (tauriInvoke) {
+          void tauriInvoke("start_window_drag");
+        }
+      });
+    }
+
+    for (const handle of document.querySelectorAll("[data-resize]")) {
+      handle.addEventListener("mousedown", (evt) => {
+        if (evt.button !== 0) return;
+        evt.preventDefault();
+        const direction = handle.dataset.resize;
+        if (!direction) return;
+        const currentWin = window.__TAURI__?.window?.getCurrentWindow?.();
+        if (currentWin?.startResizeDragging) {
+          void currentWin.startResizeDragging(direction);
+        } else {
+          const tauriInvoke = window.__TAURI__?.core?.invoke;
+          if (tauriInvoke) {
+            void tauriInvoke("plugin:window|start_resize_dragging", {
+              value: direction,
+            });
+          }
+        }
+      });
+    }
 
     const listen = window.__TAURI__?.event?.listen;
     if (listen) {

@@ -67,6 +67,16 @@ fn set_auto_refresh_on_reset(app: tauri::AppHandle, enabled: bool) {
     apply_auto_refresh_on_reset(&app, enabled);
 }
 
+#[tauri::command]
+fn hide_main_window(win: tauri::WebviewWindow) {
+    let _ = win.hide();
+}
+
+#[tauri::command]
+fn start_window_drag(win: tauri::WebviewWindow) {
+    let _ = win.start_dragging();
+}
+
 fn parse_port_arg(default_port: u16) -> u16 {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -130,7 +140,9 @@ fn main() {
             set_overlay_mode,
             set_ring_mode,
             get_auto_refresh_on_reset,
-            set_auto_refresh_on_reset
+            set_auto_refresh_on_reset,
+            hide_main_window,
+            start_window_drag
         ])
         .setup(move |app| {
             let open_item = MenuItem::with_id(app, "open", "Open AgentPacer", true, None::<&str>)?;
@@ -289,8 +301,6 @@ fn apply_overlay_mode(app: &tauri::AppHandle, enabled: bool) {
                 !win.is_visible().unwrap_or(false) || win.is_minimized().unwrap_or(false);
             let _ = win.unminimize();
             let _ = win.show();
-            let _ = win.set_decorations(false);
-            let _ = win.set_shadow(false);
             let _ = win.set_always_on_top(true);
             let _ = win.set_skip_taskbar(true);
             let _ = win.set_ignore_cursor_events(true);
@@ -301,8 +311,6 @@ fn apply_overlay_mode(app: &tauri::AppHandle, enabled: bool) {
             let _ = win.set_ignore_cursor_events(false);
             let _ = win.set_always_on_top(false);
             let _ = win.set_skip_taskbar(false);
-            let _ = win.set_decorations(true);
-            let _ = win.set_shadow(true);
             let _ = win.unminimize();
             let _ = win.show();
             let _ = win.set_focus();

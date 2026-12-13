@@ -8,8 +8,8 @@
   </head>
   <body>
     <div class="shell">
-      <header class="topbar">
-        <div class="brand">
+      <header class="topbar" data-tauri-drag-region>
+        <div class="brand" data-tauri-drag-region>
           <span class="dot" id="sse-dot" title="Passive event stream"></span>
           <h1>AgentPacer</h1>
         </div>
@@ -34,6 +34,15 @@
             <span class="spinner" aria-hidden="true"></span>
             <span class="btn-label">Refresh</span>
           </button>
+          <button
+            id="close-btn"
+            class="close-btn"
+            type="button"
+            title="Hide to system tray"
+            aria-label="Hide to system tray"
+          >
+            &times;
+          </button>
         </div>
       </header>
 
@@ -52,6 +61,15 @@
         </button>
       </footer>
     </div>
+
+    <div class="resize-handle resize-n" data-resize="North"></div>
+    <div class="resize-handle resize-s" data-resize="South"></div>
+    <div class="resize-handle resize-e" data-resize="East"></div>
+    <div class="resize-handle resize-w" data-resize="West"></div>
+    <div class="resize-handle resize-ne" data-resize="NorthEast"></div>
+    <div class="resize-handle resize-nw" data-resize="NorthWest"></div>
+    <div class="resize-handle resize-se" data-resize="SouthEast"></div>
+    <div class="resize-handle resize-sw" data-resize="SouthWest"></div>
 
     <script src="app.js"></script>
   </body>
