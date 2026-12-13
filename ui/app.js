@@ -64,12 +64,31 @@
     btnLabel.textContent = active ? "Refreshing…" : label;
   }
 
-  function formatAgo(seconds) {
-    if (seconds == null) return "no data";
-    if (seconds < 60) return "just now";
-    if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
-    if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
-    return `${Math.floor(seconds / 86400)}d ago`;
+  function providerAgeSeconds(p, nowMs = Date.now()) {
+    if (p.observed_at) {
+      const observedMs = Date.parse(p.observed_at);
+      if (Number.isFinite(observedMs)) {
+        return Math.max(0, Math.floor((nowMs - observedMs) / 1000));
+      }
+    }
+    if (typeof p.stale_seconds === "number" && Number.isFinite(p.stale_seconds)) {
+      const generatedMs = lastReport?.generated_at ? Date.parse(lastReport.generated_at) : NaN;
+      const sinceReport = Number.isFinite(generatedMs)
+        ? Math.max(0, Math.floor((nowMs - generatedMs) / 1000))
+        : 0;
+      return Math.max(0, Math.floor(p.stale_seconds) + sinceReport);
+    }
+    return null;
+  }
+
+  function formatAgeBucket(seconds) {
+    if (seconds == null) return "—";
+    if (seconds < 60) return "now";
+    if (seconds < 300) return "<5m";
+    if (seconds < 900) return "<15m";
+    if (seconds < 3600) return "<1h";
+    if (seconds < 43200) return "<12h";
+    return ">12h";
   }
 
   function formatWindowLabel(w) {
@@ -100,11 +119,31 @@
     return h === 0 ? `Resets in ${d}d` : `Resets in ${d}d ${h}h`;
   }
 
-  function freshnessPillText(p) {
-    if (p.freshness === "unavailable") return "Unavailable";
-    if (p.freshness === "reset_passed") return "Reset passed";
-    const src = p.source ? ` via ${p.source}` : "";
-    return `${formatAgo(p.stale_seconds)}${src}`;
+  function freshnessAgeText(p, nowMs = Date.now()) {
+    if (
+      p.freshness === "unavailable" &&
+      !p.observed_at &&
+      p.stale_seconds == null
+    ) {
+      return "—";
+    }
+    return formatAgeBucket(providerAgeSeconds(p, nowMs));
+  }
+
+  function freshnessTooltip(p) {
+    if (p.observed_at) {
+      const when = new Date(p.observed_at).toLocaleString();
+      const src = p.source ? ` via ${p.source}` : "";
+      const resetNote =
+        p.freshness === "reset_passed"
+          ? " (reset passed; showing optimistic 100%)"
+          : "";
+      return `Last updated ${when}${src}${resetNote}`;
+    }
+    if (p.freshness === "unavailable") {
+      return p.error || "Provider unavailable";
+    }
+    return "No snapshot recorded yet";
   }
 
   function barClass(remainingPct) {
@@ -335,7 +374,8 @@
   function renderReport(report) {
     lastReport = report;
     providersEl.innerHTML = "";
-    const priorityProvider = pickPriorityProvider(report.providers || []);
+    const nowMs = Date.now();
+    const priorityProvider = pickPriorityProvider(report.providers || [], nowMs);
 
     for (const p of report.providers || []) {
       const card = document.createElement("section");
@@ -364,11 +404,12 @@
       title.textContent = PROVIDER_NAMES[p.provider] || p.provider;
       titleWrap.append(title);
 
-      const pill = document.createElement("span");
-      pill.className = `pill ${p.freshness}`;
-      pill.textContent = freshnessPillText(p);
+      const age = document.createElement("span");
+      age.className = "provider-age";
+      age.textContent = freshnessAgeText(p, nowMs);
+      age.title = freshnessTooltip(p);
 
-      head.append(titleWrap, pill);
+      head.append(titleWrap, age);
       card.append(head);
 
       if (!p.windows || p.windows.length === 0) {

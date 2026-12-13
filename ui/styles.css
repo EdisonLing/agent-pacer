@@ -221,35 +221,19 @@ body {
 .provider-name {
   font-size: clamp(13px, 2.2vmin, 21px);
   font-weight: 600;
-}
-
-.pill {
-  font-size: clamp(10.5px, 1.5vmin, 14px);
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: #1e293b;
-  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.pill.live {
-  color: #6ee7b7;
-  background: rgba(16, 185, 129, 0.14);
-}
-
-.pill.recent {
-  color: #7dd3fc;
-  background: rgba(56, 189, 248, 0.14);
-}
-
-.pill.reset_passed,
-.pill.stale {
-  color: #fcd34d;
-  background: rgba(245, 158, 11, 0.14);
-}
-
-.pill.unavailable {
-  color: #cbd5e1;
+.provider-age {
+  flex: 0 0 auto;
+  font-size: clamp(10px, 1.45vmin, 13px);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  opacity: 0.72;
+  white-space: nowrap;
 }
 
 .window-row {
@@ -387,11 +371,14 @@ html.overlay-mode.overlay-hovered .shell {
 }
 
 html.overlay-mode .topbar,
-html.overlay-mode .footer,
-html.overlay-mode .pill {
+html.overlay-mode .footer {
   visibility: hidden;
   opacity: 0;
   pointer-events: none;
+}
+
+html.overlay-mode .provider-age {
+  opacity: 0.78;
 }
 
 html.overlay-mode .providers {
@@ -609,10 +596,6 @@ html.overlay-mode .ring-track {
     font-size: 11px;
   }
 
-  .pill {
-    visibility: hidden;
-  }
-
   .footer {
     justify-content: flex-end;
   }
@@ -700,11 +683,9 @@ html.overlay-mode .ring-track {
     overflow: hidden;
     text-overflow: ellipsis;
   }
-}
 
-@media (min-aspect-ratio: 101/100) and (max-width: 720px) {
-  .pill {
-    display: none;
+  .provider-age {
+    font-size: clamp(9px, min(5vh, 1.55vw), 12px);
   }
 }
 
@@ -731,6 +712,10 @@ html.overlay-mode .ring-track {
 
   .provider-name {
     font-size: clamp(11px, 6.5vh, 16px);
+  }
+
+  .provider-age {
+    font-size: clamp(9px, 5vh, 11.5px);
   }
 }
 
