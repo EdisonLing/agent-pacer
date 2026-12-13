@@ -226,6 +226,78 @@ fn round_pct(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
 }
 
+/// Minimum percentage remaining required on both `5h` and `7d` windows to recommend a provider.
+pub const MIN_PRIORITY_REMAINING_PCT: f64 = 5.0;
+
+/// Choose which provider to prioritize using next: whichever active provider has the soonest
+/// upcoming weekly (`7d`) reset while still retaining strictly more than 5% remaining on both
+/// its `5h` and `7d` windows.
+pub fn recommend_priority_provider(report: &UsageReport) -> Option<ProviderId> {
+    let mut best: Option<(DateTime<Utc>, f64, ProviderId)> = None;
+
+    for p in &report.providers {
+        if p.status == ProviderStatus::Unavailable || p.windows.is_empty() {
+            continue;
+        }
+
+        let candidates: Vec<&QuotaWindow> = match p.provider {
+            ProviderId::Agy => p
+                .windows
+                .iter()
+                .filter(|w| w.model_group.as_deref() != Some("claude_gpt"))
+                .collect(),
+            _ => {
+                let ungrouped: Vec<&QuotaWindow> = p
+                    .windows
+                    .iter()
+                    .filter(|w| w.model_group.is_none())
+                    .collect();
+                if ungrouped.is_empty() {
+                    p.windows.iter().collect()
+                } else {
+                    ungrouped
+                }
+            }
+        };
+
+        let Some(w5h) = candidates.iter().copied().find(|w| w.name == "5h") else {
+            continue;
+        };
+        let Some(w7d) = candidates.iter().copied().find(|w| w.name == "7d") else {
+            continue;
+        };
+
+        let rem_5h = if w5h.reset_passed {
+            100.0
+        } else {
+            w5h.remaining_pct
+        };
+        if rem_5h <= MIN_PRIORITY_REMAINING_PCT {
+            continue;
+        }
+
+        let Some(weekly_reset) = w7d.resets_at else {
+            continue;
+        };
+        if w7d.reset_passed || w7d.remaining_pct <= MIN_PRIORITY_REMAINING_PCT {
+            continue;
+        }
+
+        let is_better = match best {
+            None => true,
+            Some((best_reset, best_rem_7d, _)) => {
+                weekly_reset < best_reset
+                    || (weekly_reset == best_reset && w7d.remaining_pct > best_rem_7d)
+            }
+        };
+        if is_better {
+            best = Some((weekly_reset, w7d.remaining_pct, p.provider));
+        }
+    }
+
+    best.map(|(_, _, provider)| provider)
+}
+
 /// Lock-protected, atomic file-backed store for `state.json`.
 #[derive(Debug, Clone)]
 pub struct StateStore {
@@ -475,5 +547,290 @@ mod tests {
             state.providers[&ProviderId::Codex].windows[0].used_pct,
             30.0
         );
+    }
+
+    fn make_test_window(
+        name: &str,
+        model_group: Option<&str>,
+        remaining_pct: f64,
+        resets_at: Option<DateTime<Utc>>,
+        reset_passed: bool,
+    ) -> QuotaWindow {
+        QuotaWindow {
+            name: name.to_string(),
+            model_group: model_group.map(str::to_string),
+            window_minutes: Some(if name == "5h" { 300 } else { 10_080 }),
+            used_pct: (100.0 - remaining_pct).clamp(0.0, 100.0),
+            remaining_pct,
+            resets_at,
+            resets_in_seconds: None,
+            resets_in_human: None,
+            reset_passed,
+        }
+    }
+
+    #[test]
+    fn priority_picks_soonest_weekly_reset_above_five_percent_threshold() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 13, 12, 0, 0).unwrap();
+        let report = UsageReport {
+            schema_version: SCHEMA_VERSION,
+            generated_at: now,
+            providers: vec![
+                ProviderReport {
+                    provider: ProviderId::Claude,
+                    status: ProviderStatus::Ok,
+                    freshness: Freshness::Live,
+                    source: None,
+                    observed_at: Some(now),
+                    stale_seconds: Some(0),
+                    windows: vec![
+                        make_test_window(
+                            "5h",
+                            None,
+                            90.0,
+                            Some(now + chrono::Duration::hours(3)),
+                            false,
+                        ),
+                        make_test_window(
+                            "7d",
+                            None,
+                            70.0,
+                            Some(now + chrono::Duration::days(3)),
+                            false,
+                        ),
+                    ],
+                    error: None,
+                },
+                ProviderReport {
+                    provider: ProviderId::Codex,
+                    status: ProviderStatus::Ok,
+                    freshness: Freshness::Live,
+                    source: None,
+                    observed_at: Some(now),
+                    stale_seconds: Some(0),
+                    windows: vec![
+                        make_test_window(
+                            "5h",
+                            None,
+                            60.0,
+                            Some(now + chrono::Duration::hours(2)),
+                            false,
+                        ),
+                        make_test_window(
+                            "7d",
+                            None,
+                            20.0,
+                            Some(now + chrono::Duration::days(1)),
+                            false,
+                        ),
+                    ],
+                    error: None,
+                },
+                ProviderReport {
+                    provider: ProviderId::Agy,
+                    status: ProviderStatus::Ok,
+                    freshness: Freshness::Live,
+                    source: None,
+                    observed_at: Some(now),
+                    stale_seconds: Some(0),
+                    windows: vec![
+                        make_test_window(
+                            "5h",
+                            Some("gemini"),
+                            80.0,
+                            Some(now + chrono::Duration::hours(4)),
+                            false,
+                        ),
+                        make_test_window(
+                            "7d",
+                            Some("gemini"),
+                            50.0,
+                            Some(now + chrono::Duration::days(2)),
+                            false,
+                        ),
+                        make_test_window(
+                            "7d",
+                            Some("claude_gpt"),
+                            99.0,
+                            Some(now + chrono::Duration::hours(1)),
+                            false,
+                        ),
+                    ],
+                    error: None,
+                },
+            ],
+        };
+
+        assert_eq!(
+            recommend_priority_provider(&report),
+            Some(ProviderId::Codex)
+        );
+    }
+
+    #[test]
+    fn priority_enforces_thresholds_and_handles_passed_hourly_reset() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 13, 12, 0, 0).unwrap();
+        let report = UsageReport {
+            schema_version: SCHEMA_VERSION,
+            generated_at: now,
+            providers: vec![
+                // Exact 5.0% hourly -> disqualified.
+                ProviderReport {
+                    provider: ProviderId::Claude,
+                    status: ProviderStatus::Ok,
+                    freshness: Freshness::Live,
+                    source: None,
+                    observed_at: Some(now),
+                    stale_seconds: Some(0),
+                    windows: vec![
+                        make_test_window(
+                            "5h",
+                            None,
+                            5.0,
+                            Some(now + chrono::Duration::hours(1)),
+                            false,
+                        ),
+                        make_test_window(
+                            "7d",
+                            None,
+                            80.0,
+                            Some(now + chrono::Duration::hours(6)),
+                            false,
+                        ),
+                    ],
+                    error: None,
+                },
+                // 5.0% weekly -> disqualified even though weekly resets earliest.
+                ProviderReport {
+                    provider: ProviderId::Codex,
+                    status: ProviderStatus::Ok,
+                    freshness: Freshness::Live,
+                    source: None,
+                    observed_at: Some(now),
+                    stale_seconds: Some(0),
+                    windows: vec![
+                        make_test_window(
+                            "5h",
+                            None,
+                            95.0,
+                            Some(now + chrono::Duration::hours(2)),
+                            false,
+                        ),
+                        make_test_window(
+                            "7d",
+                            None,
+                            5.0,
+                            Some(now + chrono::Duration::hours(3)),
+                            false,
+                        ),
+                    ],
+                    error: None,
+                },
+                // Hourly reset passed -> optimistic 100% left, weekly has 12% left -> selected!
+                ProviderReport {
+                    provider: ProviderId::Agy,
+                    status: ProviderStatus::Ok,
+                    freshness: Freshness::ResetPassed,
+                    source: None,
+                    observed_at: Some(now),
+                    stale_seconds: Some(0),
+                    windows: vec![
+                        make_test_window(
+                            "5h",
+                            Some("gemini"),
+                            0.0,
+                            Some(now - chrono::Duration::minutes(5)),
+                            true,
+                        ),
+                        make_test_window(
+                            "7d",
+                            Some("gemini"),
+                            12.0,
+                            Some(now + chrono::Duration::days(2)),
+                            false,
+                        ),
+                    ],
+                    error: None,
+                },
+            ],
+        };
+
+        assert_eq!(recommend_priority_provider(&report), Some(ProviderId::Agy));
+    }
+
+    #[test]
+    fn priority_skips_untouched_or_expired_weekly_and_unavailable_providers() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 13, 12, 0, 0).unwrap();
+        let report = UsageReport {
+            schema_version: SCHEMA_VERSION,
+            generated_at: now,
+            providers: vec![
+                ProviderReport {
+                    provider: ProviderId::Claude,
+                    status: ProviderStatus::Unavailable,
+                    freshness: Freshness::Unavailable,
+                    source: None,
+                    observed_at: None,
+                    stale_seconds: None,
+                    windows: vec![
+                        make_test_window(
+                            "5h",
+                            None,
+                            90.0,
+                            Some(now + chrono::Duration::hours(1)),
+                            false,
+                        ),
+                        make_test_window(
+                            "7d",
+                            None,
+                            90.0,
+                            Some(now + chrono::Duration::hours(2)),
+                            false,
+                        ),
+                    ],
+                    error: None,
+                },
+                ProviderReport {
+                    provider: ProviderId::Codex,
+                    status: ProviderStatus::Ok,
+                    freshness: Freshness::Live,
+                    source: None,
+                    observed_at: Some(now),
+                    stale_seconds: Some(0),
+                    windows: vec![
+                        make_test_window("5h", None, 100.0, None, false),
+                        make_test_window("7d", None, 100.0, None, false),
+                    ],
+                    error: None,
+                },
+                ProviderReport {
+                    provider: ProviderId::Agy,
+                    status: ProviderStatus::Ok,
+                    freshness: Freshness::ResetPassed,
+                    source: None,
+                    observed_at: Some(now),
+                    stale_seconds: Some(0),
+                    windows: vec![
+                        make_test_window(
+                            "5h",
+                            Some("gemini"),
+                            80.0,
+                            Some(now + chrono::Duration::hours(1)),
+                            false,
+                        ),
+                        make_test_window(
+                            "7d",
+                            Some("gemini"),
+                            40.0,
+                            Some(now - chrono::Duration::minutes(1)),
+                            true,
+                        ),
+                    ],
+                    error: None,
+                },
+            ],
+        };
+
+        assert_eq!(recommend_priority_provider(&report), None);
     }
 }

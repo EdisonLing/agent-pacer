@@ -272,26 +272,92 @@
     return frag;
   }
 
+  const MIN_PRIORITY_REMAINING_PCT = 5;
+
+  function pickPriorityProvider(providers, nowMs = Date.now()) {
+    let best = null;
+    for (const p of providers || []) {
+      if (p.status === "unavailable" || !p.windows || p.windows.length === 0) {
+        continue;
+      }
+
+      let candidates;
+      if (p.provider === "agy") {
+        candidates = p.windows.filter((w) => w.model_group !== "claude_gpt");
+      } else {
+        const ungrouped = p.windows.filter((w) => !w.model_group);
+        candidates = ungrouped.length > 0 ? ungrouped : p.windows;
+      }
+
+      const w5h = candidates.find((w) => w.name === "5h");
+      const w7d = candidates.find((w) => w.name === "7d");
+      if (!w5h || !w7d || !w7d.resets_at) continue;
+
+      const rem5h = isWindowResetPassed(w5h, nowMs)
+        ? 100
+        : Math.max(0, Math.min(100, w5h.remaining_pct ?? 100 - w5h.used_pct));
+      const weeklyResetMs = Date.parse(w7d.resets_at);
+      const rem7d = Math.max(
+        0,
+        Math.min(100, w7d.remaining_pct ?? 100 - w7d.used_pct)
+      );
+      if (
+        rem5h <= MIN_PRIORITY_REMAINING_PCT ||
+        isWindowResetPassed(w7d, nowMs) ||
+        !Number.isFinite(weeklyResetMs) ||
+        rem7d <= MIN_PRIORITY_REMAINING_PCT
+      ) {
+        continue;
+      }
+
+      if (
+        !best ||
+        weeklyResetMs < best.weeklyResetMs ||
+        (weeklyResetMs === best.weeklyResetMs && rem7d > best.rem7d)
+      ) {
+        best = { provider: p.provider, weeklyResetMs, rem7d };
+      }
+    }
+    return best ? best.provider : null;
+  }
+
   function renderReport(report) {
     lastReport = report;
     providersEl.innerHTML = "";
+    const priorityProvider = pickPriorityProvider(report.providers || []);
 
     for (const p of report.providers || []) {
       const card = document.createElement("section");
-      card.className = "card";
+      const isPriority = p.provider === priorityProvider;
+      card.className = isPriority ? "card recommended" : "card";
+      if (isPriority) {
+        card.title =
+          "Suggested next: weekly quota resets soonest with >5% remaining on 5h & 7d";
+      }
 
       const head = document.createElement("div");
       head.className = "card-head";
 
+      const titleWrap = document.createElement("span");
+      titleWrap.className = "provider-title";
+
+      if (isPriority) {
+        const marker = document.createElement("span");
+        marker.className = "priority-dot";
+        marker.setAttribute("aria-hidden", "true");
+        titleWrap.append(marker);
+      }
+
       const title = document.createElement("span");
       title.className = "provider-name";
       title.textContent = PROVIDER_NAMES[p.provider] || p.provider;
+      titleWrap.append(title);
 
       const pill = document.createElement("span");
       pill.className = `pill ${p.freshness}`;
       pill.textContent = freshnessPillText(p);
 
-      head.append(title, pill);
+      head.append(titleWrap, pill);
       card.append(head);
 
       if (!p.windows || p.windows.length === 0) {

@@ -5,7 +5,7 @@ use agentpacer_core::refresh::{RefreshManager, RefreshMode};
 use agentpacer_core::schema::{
     Freshness, ProviderId, ProviderReport, TelemetrySource, UsageReport,
 };
-use agentpacer_core::store::StateStore;
+use agentpacer_core::store::{StateStore, recommend_priority_provider};
 use chrono::Utc;
 
 /// Sync passive Codex rollout logs (or trigger active refresh if `--refresh`) and display usage.
@@ -81,6 +81,12 @@ pub fn print_table(report: &UsageReport) {
 
     for provider in &report.providers {
         print_provider_rows(provider);
+    }
+
+    if report.providers.len() > 1
+        && let Some(priority) = recommend_priority_provider(report)
+    {
+        println!("\nSuggested next: {priority} (weekly resets soonest with >5% left)");
     }
 }
 
