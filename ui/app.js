@@ -251,7 +251,7 @@
     time.className = "ring-time";
     time.textContent = compactCountdown(w);
 
-    item.append(wrap, label, time);
+    item.append(wrap, time, label);
     return item;
   }
 

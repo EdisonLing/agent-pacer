@@ -566,15 +566,15 @@ html.overlay-mode .resize-handle {
 }
 
 .ring-label {
-  font-size: clamp(10px, 1.5vmin, 13px);
-  font-weight: 500;
-  color: var(--text);
+  font-size: clamp(9.5px, 1.35vmin, 12px);
+  color: var(--muted);
   text-align: center;
 }
 
 .ring-time {
-  font-size: clamp(9.5px, 1.35vmin, 12px);
-  color: var(--muted);
+  font-size: clamp(10px, 1.5vmin, 13px);
+  font-weight: 500;
+  color: var(--text);
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
@@ -674,11 +674,11 @@ html.overlay-mode .ring-track {
   }
 
   .ring-label {
-    font-size: clamp(9px, min(5.5vh, 1.8vw), 13px);
+    font-size: clamp(8.5px, min(5vh, 1.6vw), 11.5px);
   }
 
   .ring-time {
-    font-size: clamp(8.5px, min(5vh, 1.6vw), 11.5px);
+    font-size: clamp(9px, min(5.5vh, 1.8vw), 13px);
   }
 
   .window-meta {
