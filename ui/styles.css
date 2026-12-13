@@ -167,15 +167,16 @@ body {
 .providers {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: clamp(8px, 1.8vh, 18px);
-  padding-right: 2px;
 }
 
 .card {
-  flex: 1 0 auto;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
   justify-content: center;
   background: var(--card);
   border: 1px solid var(--card-border);
@@ -478,7 +479,7 @@ html.overlay-mode .resize-handle {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   min-width: clamp(54px, 18vw, 90px);
 }
 
@@ -486,8 +487,8 @@ html.overlay-mode .resize-handle {
   position: relative;
   display: grid;
   place-items: center;
-  width: clamp(42px, 13vmin, 82px);
-  height: clamp(42px, 13vmin, 82px);
+  width: clamp(34px, 12vmin, 82px);
+  height: clamp(34px, 12vmin, 82px);
 }
 
 .ring-svg {
@@ -545,8 +546,8 @@ html.overlay-mode .resize-handle {
 }
 
 html.ring-mode .card {
-  padding: clamp(7px, 1.2vh, 14px) clamp(9px, 1.8vw, 16px);
-  gap: clamp(5px, 1vh, 10px);
+  padding: clamp(5px, 1.2vh, 14px) clamp(8px, 1.8vw, 16px);
+  gap: clamp(3px, 0.8vh, 10px);
 }
 
 html.overlay-mode .ring-track {
@@ -587,12 +588,17 @@ html.overlay-mode .ring-track {
   }
 }
 
+@media (max-width: 280px) {
+  .brand h1 {
+    display: none;
+  }
+}
+
 @media (min-aspect-ratio: 101/100) {
   .providers {
     flex-direction: row;
     align-items: stretch;
-    overflow-x: auto;
-    overflow-y: hidden;
+    overflow: hidden;
     gap: clamp(6px, 1.4vw, 16px);
     padding-right: 0;
   }
@@ -604,7 +610,7 @@ html.overlay-mode .ring-track {
   .card {
     flex: 1 1 0;
     min-width: 0;
-    overflow-y: auto;
+    overflow: hidden;
     padding: clamp(6px, 2vh, 18px) clamp(8px, 1.6vw, 18px);
     gap: clamp(4px, 1.2vh, 12px);
   }

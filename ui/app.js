@@ -72,6 +72,7 @@
 
   function formatWindowLabel(w) {
     if (!w.model_group) return w.name;
+    if (!showAgyThirdParty && w.model_group === "gemini") return w.name;
     const group = GROUP_NAMES[w.model_group] || w.model_group;
     return `${group} · ${w.name}`;
   }

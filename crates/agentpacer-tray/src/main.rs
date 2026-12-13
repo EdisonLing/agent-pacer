@@ -16,7 +16,7 @@ use chrono::{DateTime, Utc};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Emitter, Manager, WindowEvent};
+use tauri::{Emitter, LogicalSize, Manager, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 
 struct TrayPort(u16);
@@ -40,6 +40,11 @@ struct RingModeState {
 struct AgyThirdPartyState {
     enabled: AtomicBool,
     menu_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+}
+
+#[derive(Default)]
+struct MinSizeState {
+    last_applied: Mutex<Option<(u32, u32)>>,
 }
 
 #[derive(Default)]
@@ -134,6 +139,7 @@ fn main() {
         .manage(OverlayState::default())
         .manage(RingModeState::default())
         .manage(AgyThirdPartyState::default())
+        .manage(MinSizeState::default())
         .manage(AutoRefreshState {
             enabled: AtomicBool::new(initial_auto_refresh),
             menu_item: Mutex::new(None),
@@ -286,12 +292,18 @@ fn main() {
                 .build(app)?;
 
             if let Some(win) = app.get_webview_window("main") {
+                sync_window_min_size(app.handle(), &win);
                 let win_clone = win.clone();
-                win.on_window_event(move |event| {
-                    if let WindowEvent::CloseRequested { api, .. } = event {
+                let app_handle = app.handle().clone();
+                win.on_window_event(move |event| match event {
+                    WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
                         let _ = win_clone.hide();
                     }
+                    WindowEvent::Resized(_) => {
+                        sync_window_min_size(&app_handle, &win_clone);
+                    }
+                    _ => {}
                 });
             }
 
@@ -430,7 +442,65 @@ fn apply_show_agy_third_party(app: &tauri::AppHandle, enabled: bool) {
         let _ = item.set_checked(enabled);
     }
 
+    if let Some(win) = app.get_webview_window("main") {
+        sync_window_min_size(app, &win);
+    }
+
     let _ = app.emit("agy-third-party-changed", enabled);
+}
+
+fn compute_dynamic_min_size(logical_w: f64, logical_h: f64, show_agy_3p: bool) -> (f64, f64) {
+    let (portrait_w, portrait_h, landscape_w, landscape_h) = if show_agy_3p {
+        (240.0, 440.0, 380.0, 220.0)
+    } else {
+        (240.0, 360.0, 360.0, 150.0)
+    };
+
+    if logical_h < portrait_h {
+        (landscape_w, landscape_h)
+    } else if logical_w < landscape_w {
+        (portrait_w, portrait_h)
+    } else {
+        (portrait_w, landscape_h)
+    }
+}
+
+fn sync_window_min_size(app: &tauri::AppHandle, win: &tauri::WebviewWindow) {
+    let Ok(phys_size) = win.inner_size() else {
+        return;
+    };
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let logical_w = f64::from(phys_size.width) / scale;
+    let logical_h = f64::from(phys_size.height) / scale;
+
+    let show_agy_3p = app
+        .state::<AgyThirdPartyState>()
+        .enabled
+        .load(Ordering::SeqCst);
+    let (min_w, min_h) = compute_dynamic_min_size(logical_w, logical_h, show_agy_3p);
+    let target = (min_w as u32, min_h as u32);
+
+    let min_state = app.state::<MinSizeState>();
+    let should_update = min_state
+        .last_applied
+        .lock()
+        .map(|mut guard| {
+            if *guard == Some(target) {
+                false
+            } else {
+                *guard = Some(target);
+                true
+            }
+        })
+        .unwrap_or(true);
+
+    if should_update {
+        let _ = win.set_min_size(Some(LogicalSize::new(min_w, min_h)));
+    }
+
+    if logical_w + 1.0 < min_w || logical_h + 1.0 < min_h {
+        let _ = win.set_size(LogicalSize::new(logical_w.max(min_w), logical_h.max(min_h)));
+    }
 }
 
 fn apply_auto_refresh_on_reset(app: &tauri::AppHandle, enabled: bool) {
@@ -656,7 +726,10 @@ mod tests {
     };
     use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 
-    use super::{build_tray_tooltip, collect_reset_auto_refresh_providers, is_cursor_inside_rect};
+    use super::{
+        build_tray_tooltip, collect_reset_auto_refresh_providers, compute_dynamic_min_size,
+        is_cursor_inside_rect,
+    };
 
     #[test]
     fn cursor_rect_handles_inside_edges_outside_and_negative_coords() {
@@ -807,5 +880,27 @@ mod tests {
             tooltip.contains("agy 5h 100% left (reset)"),
             "unexpected tooltip: {tooltip}"
         );
+    }
+
+    #[test]
+    fn dynamic_min_size_prevents_dead_zone_and_allows_orientation_switch() {
+        // Without Agy 3P: portrait min 240x360, landscape min 360x150.
+        assert_eq!(
+            compute_dynamic_min_size(440.0, 580.0, false),
+            (240.0, 150.0)
+        );
+        assert_eq!(
+            compute_dynamic_min_size(260.0, 420.0, false),
+            (240.0, 360.0)
+        );
+        assert_eq!(
+            compute_dynamic_min_size(520.0, 180.0, false),
+            (360.0, 150.0)
+        );
+
+        // With Agy 3P enabled: portrait min 240x440, landscape min 380x220.
+        assert_eq!(compute_dynamic_min_size(440.0, 580.0, true), (240.0, 220.0));
+        assert_eq!(compute_dynamic_min_size(260.0, 460.0, true), (240.0, 440.0));
+        assert_eq!(compute_dynamic_min_size(520.0, 260.0, true), (380.0, 220.0));
     }
 }
