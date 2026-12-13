@@ -19,6 +19,7 @@ pub struct AppConfig {
     pub threshold_alert_pct: f64,
     pub reset_alerts_enabled: bool,
     pub auto_refresh_on_reset: bool,
+    pub overlay_fade_on_monitor: bool,
     pub claude_statusline_passthrough: Option<String>,
     pub agy_statusline_passthrough: Option<String>,
 }
@@ -34,6 +35,7 @@ impl Default for AppConfig {
             threshold_alert_pct: 85.0,
             reset_alerts_enabled: true,
             auto_refresh_on_reset: true,
+            overlay_fade_on_monitor: false,
             claude_statusline_passthrough: None,
             agy_statusline_passthrough: None,
         }
@@ -109,11 +111,13 @@ mod tests {
         let default_cfg = AppConfig::load_from(&cfg_path).unwrap();
         assert_eq!(default_cfg, AppConfig::default());
         assert!(default_cfg.auto_refresh_on_reset);
+        assert!(!default_cfg.overlay_fade_on_monitor);
 
         let custom = AppConfig {
             port: 48000,
             allowed_origins: vec!["http://localhost:5173".to_string()],
             auto_refresh_on_reset: false,
+            overlay_fade_on_monitor: true,
             claude_statusline_passthrough: Some("echo ok".to_string()),
             ..AppConfig::default()
         };
@@ -131,5 +135,6 @@ mod tests {
 
         let loaded = AppConfig::load_from(&cfg_path).unwrap();
         assert!(loaded.auto_refresh_on_reset);
+        assert!(!loaded.overlay_fade_on_monitor);
     }
 }

@@ -617,6 +617,15 @@ html.overlay-mode .ring-track {
     justify-content: flex-end;
   }
 
+  .footer-actions {
+    gap: 4px;
+  }
+
+  .footer-toggle {
+    padding: 2px 5px;
+    font-size: 10px;
+  }
+
   #generated-at {
     display: none;
   }

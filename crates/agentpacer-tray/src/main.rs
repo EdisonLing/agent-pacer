@@ -28,6 +28,12 @@ struct OverlayState {
     menu_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
 }
 
+#[derive(Default)]
+struct OverlayFadeModeState {
+    enabled: AtomicBool,
+    menu_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+}
+
 const RESET_AUTO_REFRESH_GRACE_SECS: i64 = 15;
 
 #[derive(Default)]
@@ -84,6 +90,16 @@ fn set_auto_refresh_on_reset(app: tauri::AppHandle, enabled: bool) {
 }
 
 #[tauri::command]
+fn get_overlay_fade_on_monitor(state: tauri::State<'_, OverlayFadeModeState>) -> bool {
+    state.enabled.load(Ordering::SeqCst)
+}
+
+#[tauri::command]
+fn set_overlay_fade_on_monitor(app: tauri::AppHandle, enabled: bool) {
+    apply_overlay_fade_on_monitor(&app, enabled);
+}
+
+#[tauri::command]
 fn hide_main_window(win: tauri::WebviewWindow) {
     let _ = win.hide();
 }
@@ -133,10 +149,15 @@ fn main() {
     }
 
     let initial_auto_refresh = cfg.auto_refresh_on_reset;
+    let initial_overlay_fade_monitor = cfg.overlay_fade_on_monitor;
 
     tauri::Builder::default()
         .manage(TrayPort(port))
         .manage(OverlayState::default())
+        .manage(OverlayFadeModeState {
+            enabled: AtomicBool::new(initial_overlay_fade_monitor),
+            menu_item: Mutex::new(None),
+        })
         .manage(RingModeState::default())
         .manage(AgyThirdPartyState::default())
         .manage(MinSizeState::default())
@@ -156,6 +177,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             server_base_url,
             set_overlay_mode,
+            get_overlay_fade_on_monitor,
+            set_overlay_fade_on_monitor,
             set_ring_mode,
             set_show_agy_third_party,
             get_auto_refresh_on_reset,
@@ -167,6 +190,14 @@ fn main() {
             let open_item = MenuItem::with_id(app, "open", "Open AgentPacer", true, None::<&str>)?;
             let overlay_item =
                 CheckMenuItem::with_id(app, "overlay", "Overlay Mode", true, false, None::<&str>)?;
+            let overlay_fade_item = CheckMenuItem::with_id(
+                app,
+                "overlay_fade_monitor",
+                "Fade Overlay on Monitor",
+                true,
+                initial_overlay_fade_monitor,
+                None::<&str>,
+            )?;
             let rings_item =
                 CheckMenuItem::with_id(app, "rings", "Ring Gauges", true, false, None::<&str>)?;
             let agy_3p_item = CheckMenuItem::with_id(
@@ -193,6 +224,7 @@ fn main() {
                 &[
                     &open_item,
                     &overlay_item,
+                    &overlay_fade_item,
                     &rings_item,
                     &agy_3p_item,
                     &auto_refresh_item,
@@ -203,6 +235,9 @@ fn main() {
 
             if let Ok(mut guard) = app.state::<OverlayState>().menu_item.lock() {
                 *guard = Some(overlay_item);
+            }
+            if let Ok(mut guard) = app.state::<OverlayFadeModeState>().menu_item.lock() {
+                *guard = Some(overlay_fade_item);
             }
             if let Ok(mut guard) = app.state::<RingModeState>().menu_item.lock() {
                 *guard = Some(rings_item);
@@ -238,6 +273,13 @@ fn main() {
                     "overlay" => {
                         let next = !app.state::<OverlayState>().enabled.load(Ordering::SeqCst);
                         apply_overlay_mode(app, next);
+                    }
+                    "overlay_fade_monitor" => {
+                        let next = !app
+                            .state::<OverlayFadeModeState>()
+                            .enabled
+                            .load(Ordering::SeqCst);
+                        apply_overlay_fade_on_monitor(app, next);
                     }
                     "rings" => {
                         let next = !app.state::<RingModeState>().enabled.load(Ordering::SeqCst);
@@ -382,11 +424,45 @@ fn is_cursor_inside_rect(
     cursor_x >= left && cursor_x <= right && cursor_y >= top && cursor_y <= bottom
 }
 
+fn apply_overlay_fade_on_monitor(app: &tauri::AppHandle, enabled: bool) {
+    let state = app.state::<OverlayFadeModeState>();
+    state.enabled.store(enabled, Ordering::SeqCst);
+    if let Ok(guard) = state.menu_item.lock()
+        && let Some(item) = guard.as_ref()
+    {
+        let _ = item.set_checked(enabled);
+    }
+
+    let cfg_path = config_file_path(&app_config_dir());
+    if let Ok(mut cfg) = AppConfig::load_from(&cfg_path) {
+        cfg.overlay_fade_on_monitor = enabled;
+        let _ = cfg.save_to(&cfg_path);
+    }
+
+    let _ = app.emit("overlay-fade-mode-changed", enabled);
+}
+
+fn compute_overlay_solid_state(
+    cursor_x: f64,
+    cursor_y: f64,
+    window_rect: (i32, i32, u32, u32),
+    monitor_rect: Option<(i32, i32, u32, u32)>,
+    fade_on_monitor: bool,
+) -> bool {
+    if fade_on_monitor {
+        let (x, y, w, h) = monitor_rect.unwrap_or(window_rect);
+        !is_cursor_inside_rect(cursor_x, cursor_y, x, y, w, h)
+    } else {
+        let (x, y, w, h) = window_rect;
+        is_cursor_inside_rect(cursor_x, cursor_y, x, y, w, h)
+    }
+}
+
 /// Polls OS cursor coordinates only while click-through Overlay Mode is active so the overlay
-/// can dim when untouched and brighten cleanly on hover without capturing mouse input.
+/// adjusts opacity cleanly based on hover or side-monitor focus without capturing mouse input.
 fn spawn_overlay_hover_watcher(app: tauri::AppHandle, generation: u64) {
     std::thread::spawn(move || {
-        let mut last_hovered: Option<bool> = None;
+        let mut last_solid: Option<bool> = None;
         loop {
             let state = app.state::<OverlayState>();
             if !state.enabled.load(Ordering::SeqCst)
@@ -402,17 +478,29 @@ fn spawn_overlay_hover_watcher(app: tauri::AppHandle, generation: u64) {
                     win.outer_size(),
                 )
             {
-                let hovered = is_cursor_inside_rect(
+                let fade_on_monitor = app
+                    .state::<OverlayFadeModeState>()
+                    .enabled
+                    .load(Ordering::SeqCst);
+                let monitor_rect = if fade_on_monitor {
+                    win.current_monitor().ok().flatten().map(|m| {
+                        let m_pos = m.position();
+                        let m_size = m.size();
+                        (m_pos.x, m_pos.y, m_size.width, m_size.height)
+                    })
+                } else {
+                    None
+                };
+                let solid = compute_overlay_solid_state(
                     cursor.x,
                     cursor.y,
-                    pos.x,
-                    pos.y,
-                    size.width,
-                    size.height,
+                    (pos.x, pos.y, size.width, size.height),
+                    monitor_rect,
+                    fade_on_monitor,
                 );
-                if Some(hovered) != last_hovered {
-                    last_hovered = Some(hovered);
-                    let _ = app.emit("overlay-hover", hovered);
+                if Some(solid) != last_solid {
+                    last_solid = Some(solid);
+                    let _ = app.emit("overlay-hover", solid);
                 }
             }
 
@@ -728,7 +816,7 @@ mod tests {
 
     use super::{
         build_tray_tooltip, collect_reset_auto_refresh_providers, compute_dynamic_min_size,
-        is_cursor_inside_rect,
+        compute_overlay_solid_state, is_cursor_inside_rect,
     };
 
     #[test]
@@ -902,5 +990,50 @@ mod tests {
         assert_eq!(compute_dynamic_min_size(440.0, 580.0, true), (240.0, 220.0));
         assert_eq!(compute_dynamic_min_size(260.0, 460.0, true), (240.0, 440.0));
         assert_eq!(compute_dynamic_min_size(520.0, 260.0, true), (380.0, 220.0));
+    }
+
+    #[test]
+    fn overlay_solid_state_handles_hover_mode_and_side_monitor_mode() {
+        let win_rect = (-1800, 100, 360, 180);
+        let side_monitor = Some((-1920, 0, 1920, 1080));
+
+        // Default ("Dim: Away"): solid only while hovered inside the overlay rectangle.
+        assert!(compute_overlay_solid_state(
+            -1600.0,
+            180.0,
+            win_rect,
+            side_monitor,
+            false
+        ));
+        assert!(!compute_overlay_solid_state(
+            500.0,
+            500.0,
+            win_rect,
+            side_monitor,
+            false
+        ));
+
+        // Side-monitor ("Dim: Screen"): solid when cursor is on another monitor, faded when on this monitor.
+        assert!(compute_overlay_solid_state(
+            500.0,
+            500.0,
+            win_rect,
+            side_monitor,
+            true
+        ));
+        assert!(!compute_overlay_solid_state(
+            -1600.0,
+            180.0,
+            win_rect,
+            side_monitor,
+            true
+        ));
+        assert!(!compute_overlay_solid_state(
+            -200.0,
+            900.0,
+            win_rect,
+            side_monitor,
+            true
+        ));
     }
 }

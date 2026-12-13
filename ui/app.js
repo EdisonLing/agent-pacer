@@ -21,6 +21,7 @@
   let showAgyThirdParty = localStorage.getItem(SHOW_AGY_3P_KEY) === "true";
   let ringMode = localStorage.getItem(VIEW_STYLE_KEY) === "rings";
   let autoRefreshOnReset = true;
+  let overlayFadeOnMonitor = false;
 
   const providersEl = document.getElementById("providers");
   const topbarEl = document.querySelector(".topbar");
@@ -28,6 +29,7 @@
   const overlayBtn = document.getElementById("overlay-btn");
   const refreshBtn = document.getElementById("refresh-btn");
   const closeBtn = document.getElementById("close-btn");
+  const fadeModeBtn = document.getElementById("fade-mode-btn");
   const agy3pBtn = document.getElementById("agy-3p-btn");
   const autoRefreshBtn = document.getElementById("auto-refresh-btn");
   const btnLabel = refreshBtn.querySelector(".btn-label");
@@ -186,6 +188,15 @@
     if (!agy3pBtn) return;
     agy3pBtn.textContent = showAgyThirdParty ? "Agy 3P: On" : "Agy 3P: Off";
     agy3pBtn.classList.toggle("off", !showAgyThirdParty);
+  }
+
+  function applyOverlayFadeModeUi(enabled) {
+    overlayFadeOnMonitor = Boolean(enabled);
+    if (!fadeModeBtn) return;
+    fadeModeBtn.textContent = overlayFadeOnMonitor
+      ? "Dim: Screen"
+      : "Dim: Away";
+    fadeModeBtn.classList.toggle("off", !overlayFadeOnMonitor);
   }
 
   function renderWindowRing(w) {
@@ -502,8 +513,15 @@
       } catch {
         applyAutoRefreshUi(true);
       }
+      try {
+        const fadeMonitor = await invoke("get_overlay_fade_on_monitor");
+        applyOverlayFadeModeUi(fadeMonitor);
+      } catch {
+        applyOverlayFadeModeUi(false);
+      }
     } else {
       applyAutoRefreshUi(true);
+      applyOverlayFadeModeUi(false);
     }
 
     await resolveApiBase();
@@ -521,6 +539,17 @@
         void tauriInvoke("set_ring_mode", { enabled: next });
       }
     });
+
+    if (fadeModeBtn) {
+      fadeModeBtn.addEventListener("click", () => {
+        const next = !overlayFadeOnMonitor;
+        applyOverlayFadeModeUi(next);
+        const tauriInvoke = window.__TAURI__?.core?.invoke;
+        if (tauriInvoke) {
+          void tauriInvoke("set_overlay_fade_on_monitor", { enabled: next });
+        }
+      });
+    }
 
     if (agy3pBtn) {
       agy3pBtn.addEventListener("click", () => {
@@ -628,6 +657,9 @@
       });
       await listen("auto-refresh-changed", (evt) => {
         applyAutoRefreshUi(Boolean(evt.payload));
+      });
+      await listen("overlay-fade-mode-changed", (evt) => {
+        applyOverlayFadeModeUi(Boolean(evt.payload));
       });
       await listen("reset-auto-refresh", (evt) => {
         if (Array.isArray(evt.payload) && evt.payload.length > 0) {
