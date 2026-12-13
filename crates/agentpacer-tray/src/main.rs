@@ -37,6 +37,12 @@ struct RingModeState {
 }
 
 #[derive(Default)]
+struct AgyThirdPartyState {
+    enabled: AtomicBool,
+    menu_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+}
+
+#[derive(Default)]
 struct AutoRefreshState {
     enabled: AtomicBool,
     menu_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
@@ -55,6 +61,11 @@ fn set_overlay_mode(app: tauri::AppHandle, enabled: bool) {
 #[tauri::command]
 fn set_ring_mode(app: tauri::AppHandle, enabled: bool) {
     apply_ring_mode(&app, enabled);
+}
+
+#[tauri::command]
+fn set_show_agy_third_party(app: tauri::AppHandle, enabled: bool) {
+    apply_show_agy_third_party(&app, enabled);
 }
 
 #[tauri::command]
@@ -122,6 +133,7 @@ fn main() {
         .manage(TrayPort(port))
         .manage(OverlayState::default())
         .manage(RingModeState::default())
+        .manage(AgyThirdPartyState::default())
         .manage(AutoRefreshState {
             enabled: AtomicBool::new(initial_auto_refresh),
             menu_item: Mutex::new(None),
@@ -139,6 +151,7 @@ fn main() {
             server_base_url,
             set_overlay_mode,
             set_ring_mode,
+            set_show_agy_third_party,
             get_auto_refresh_on_reset,
             set_auto_refresh_on_reset,
             hide_main_window,
@@ -150,6 +163,14 @@ fn main() {
                 CheckMenuItem::with_id(app, "overlay", "Overlay Mode", true, false, None::<&str>)?;
             let rings_item =
                 CheckMenuItem::with_id(app, "rings", "Ring Gauges", true, false, None::<&str>)?;
+            let agy_3p_item = CheckMenuItem::with_id(
+                app,
+                "agy_third_party",
+                "Show Antigravity Claude/GPT",
+                true,
+                false,
+                None::<&str>,
+            )?;
             let auto_refresh_item = CheckMenuItem::with_id(
                 app,
                 "auto_refresh",
@@ -167,6 +188,7 @@ fn main() {
                     &open_item,
                     &overlay_item,
                     &rings_item,
+                    &agy_3p_item,
                     &auto_refresh_item,
                     &refresh_item,
                     &quit_item,
@@ -178,6 +200,9 @@ fn main() {
             }
             if let Ok(mut guard) = app.state::<RingModeState>().menu_item.lock() {
                 *guard = Some(rings_item);
+            }
+            if let Ok(mut guard) = app.state::<AgyThirdPartyState>().menu_item.lock() {
+                *guard = Some(agy_3p_item);
             }
             if let Ok(mut guard) = app.state::<AutoRefreshState>().menu_item.lock() {
                 *guard = Some(auto_refresh_item);
@@ -211,6 +236,13 @@ fn main() {
                     "rings" => {
                         let next = !app.state::<RingModeState>().enabled.load(Ordering::SeqCst);
                         apply_ring_mode(app, next);
+                    }
+                    "agy_third_party" => {
+                        let next = !app
+                            .state::<AgyThirdPartyState>()
+                            .enabled
+                            .load(Ordering::SeqCst);
+                        apply_show_agy_third_party(app, next);
                     }
                     "auto_refresh" => {
                         let next = !app
@@ -387,6 +419,18 @@ fn apply_ring_mode(app: &tauri::AppHandle, enabled: bool) {
     }
 
     let _ = app.emit("ring-mode-changed", enabled);
+}
+
+fn apply_show_agy_third_party(app: &tauri::AppHandle, enabled: bool) {
+    let state = app.state::<AgyThirdPartyState>();
+    state.enabled.store(enabled, Ordering::SeqCst);
+    if let Ok(guard) = state.menu_item.lock()
+        && let Some(item) = guard.as_ref()
+    {
+        let _ = item.set_checked(enabled);
+    }
+
+    let _ = app.emit("agy-third-party-changed", enabled);
 }
 
 fn apply_auto_refresh_on_reset(app: &tauri::AppHandle, enabled: bool) {

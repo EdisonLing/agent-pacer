@@ -51,14 +51,24 @@
 
       <footer class="footer">
         <span id="generated-at">Zero-token local monitor</span>
-        <button
-          id="auto-refresh-btn"
-          class="footer-toggle"
-          type="button"
-          title="When on, verifies quota once ~15s after a reset while visible; when off, stays at optimistic 100% until passive hook or manual refresh"
-        >
-          Auto-refresh: On
-        </button>
+        <div class="footer-actions">
+          <button
+            id="agy-3p-btn"
+            class="footer-toggle off"
+            type="button"
+            title="Show or hide Antigravity's Claude & GPT quota pool"
+          >
+            Agy 3P: Off
+          </button>
+          <button
+            id="auto-refresh-btn"
+            class="footer-toggle"
+            type="button"
+            title="When on, verifies quota once ~15s after a reset while visible; when off, stays at optimistic 100% until passive hook or manual refresh"
+          >
+            Auto-refresh: On
+          </button>
+        </div>
       </footer>
     </div>
 

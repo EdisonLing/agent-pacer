@@ -11,13 +11,14 @@
   };
 
   const VIEW_STYLE_KEY = "agentpacer.viewStyle";
+  const SHOW_AGY_3P_KEY = "agentpacer.showAgyThirdParty";
   const RING_RADIUS = 25;
   const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
   let apiBase = DEFAULT_BASE;
   let lastReport = null;
   let eventSource = null;
-  let agyThirdPartyExpanded = false;
+  let showAgyThirdParty = localStorage.getItem(SHOW_AGY_3P_KEY) === "true";
   let ringMode = localStorage.getItem(VIEW_STYLE_KEY) === "rings";
   let autoRefreshOnReset = true;
 
@@ -27,6 +28,7 @@
   const overlayBtn = document.getElementById("overlay-btn");
   const refreshBtn = document.getElementById("refresh-btn");
   const closeBtn = document.getElementById("close-btn");
+  const agy3pBtn = document.getElementById("agy-3p-btn");
   const autoRefreshBtn = document.getElementById("auto-refresh-btn");
   const btnLabel = refreshBtn.querySelector(".btn-label");
   const bannerEl = document.getElementById("status-banner");
@@ -178,6 +180,13 @@
     autoRefreshBtn.classList.toggle("off", !autoRefreshOnReset);
   }
 
+  function applyAgyThirdPartyUi(enabled) {
+    showAgyThirdParty = Boolean(enabled);
+    if (!agy3pBtn) return;
+    agy3pBtn.textContent = showAgyThirdParty ? "Agy 3P: On" : "Agy 3P: Off";
+    agy3pBtn.classList.toggle("off", !showAgyThirdParty);
+  }
+
   function renderWindowRing(w) {
     const svgNs = "http://www.w3.org/2000/svg";
     const resetPassed = isWindowResetPassed(w);
@@ -303,49 +312,14 @@
 
       card.append(renderWindowsContainer(primaryWindows));
 
-      if (extraWindows.length > 0) {
+      if (showAgyThirdParty && extraWindows.length > 0) {
         const extraSection = document.createElement("div");
         extraSection.className = "extra-section";
 
-        const toggleBtn = document.createElement("button");
-        toggleBtn.type = "button";
-        toggleBtn.className = "expand-toggle";
-        toggleBtn.setAttribute("aria-expanded", String(agyThirdPartyExpanded));
-
-        const toggleLabel = document.createElement("span");
-        toggleLabel.textContent = `${
-          agyThirdPartyExpanded ? "▾" : "▸"
-        } Claude & GPT models`;
-
-        const minLeft = Math.round(
-          Math.min(
-            ...extraWindows.map((w) =>
-              isWindowResetPassed(w)
-                ? 100
-                : Math.max(0, Math.min(100, w.remaining_pct ?? 100 - w.used_pct))
-            )
-          )
-        );
-        const toggleSummary = document.createElement("span");
-        toggleSummary.className = "expand-summary";
-        toggleSummary.textContent = agyThirdPartyExpanded
-          ? "Hide"
-          : `${minLeft}% left`;
-
-        toggleBtn.append(toggleLabel, toggleSummary);
-        toggleBtn.addEventListener("click", () => {
-          agyThirdPartyExpanded = !agyThirdPartyExpanded;
-          if (lastReport) renderReport(lastReport);
-        });
-
-        extraSection.append(toggleBtn);
-
-        if (agyThirdPartyExpanded) {
-          const extraList = document.createElement("div");
-          extraList.className = "extra-windows";
-          extraList.append(renderWindowsContainer(extraWindows));
-          extraSection.append(extraList);
-        }
+        const extraList = document.createElement("div");
+        extraList.className = "extra-windows";
+        extraList.append(renderWindowsContainer(extraWindows));
+        extraSection.append(extraList);
 
         card.append(extraSection);
       }
@@ -450,9 +424,11 @@
 
   async function init() {
     applyRingModeUi(ringMode);
+    applyAgyThirdPartyUi(showAgyThirdParty);
     const invoke = window.__TAURI__?.core?.invoke;
     if (invoke) {
       void invoke("set_ring_mode", { enabled: ringMode });
+      void invoke("set_show_agy_third_party", { enabled: showAgyThirdParty });
       try {
         const enabled = await invoke("get_auto_refresh_on_reset");
         applyAutoRefreshUi(enabled);
@@ -478,6 +454,19 @@
         void tauriInvoke("set_ring_mode", { enabled: next });
       }
     });
+
+    if (agy3pBtn) {
+      agy3pBtn.addEventListener("click", () => {
+        const next = !showAgyThirdParty;
+        localStorage.setItem(SHOW_AGY_3P_KEY, String(next));
+        applyAgyThirdPartyUi(next);
+        if (lastReport) renderReport(lastReport);
+        const tauriInvoke = window.__TAURI__?.core?.invoke;
+        if (tauriInvoke) {
+          void tauriInvoke("set_show_agy_third_party", { enabled: next });
+        }
+      });
+    }
 
     if (autoRefreshBtn) {
       autoRefreshBtn.addEventListener("click", () => {
@@ -559,6 +548,14 @@
         localStorage.setItem(VIEW_STYLE_KEY, active ? "rings" : "bars");
         if (active !== ringMode) {
           applyRingModeUi(active);
+          if (lastReport) renderReport(lastReport);
+        }
+      });
+      await listen("agy-third-party-changed", (evt) => {
+        const active = Boolean(evt.payload);
+        localStorage.setItem(SHOW_AGY_3P_KEY, String(active));
+        if (active !== showAgyThirdParty) {
+          applyAgyThirdPartyUi(active);
           if (lastReport) renderReport(lastReport);
         }
       });

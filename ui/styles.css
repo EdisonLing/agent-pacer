@@ -289,32 +289,6 @@ body {
   gap: clamp(6px, 1vh, 12px);
 }
 
-.expand-toggle {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  background: transparent;
-  border: none;
-  border-radius: 5px;
-  padding: 3px 4px;
-  color: var(--muted);
-  font-family: inherit;
-  font-size: clamp(11px, 1.6vmin, 14px);
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.expand-toggle:hover {
-  color: var(--text);
-  background: rgba(30, 41, 59, 0.65);
-}
-
-.expand-summary {
-  font-variant-numeric: tabular-nums;
-  opacity: 0.85;
-}
-
 .extra-windows {
   display: flex;
   flex-direction: column;
@@ -331,9 +305,16 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   font-size: clamp(11px, 1.4vmin, 13px);
   color: var(--muted);
   padding-top: 2px;
+}
+
+.footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .footer-toggle {
@@ -382,8 +363,7 @@ html.overlay-mode.overlay-hovered .shell {
 
 html.overlay-mode .topbar,
 html.overlay-mode .footer,
-html.overlay-mode .pill,
-html.overlay-mode .expand-toggle {
+html.overlay-mode .pill {
   visibility: hidden;
   opacity: 0;
   pointer-events: none;
@@ -596,6 +576,14 @@ html.overlay-mode .ring-track {
 
   .pill {
     visibility: hidden;
+  }
+
+  .footer {
+    justify-content: flex-end;
+  }
+
+  #generated-at {
+    display: none;
   }
 }
 
