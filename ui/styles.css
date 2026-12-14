@@ -32,6 +32,7 @@ body {
 }
 
 .shell {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -105,6 +106,7 @@ body {
   border-color: var(--accent);
 }
 
+.icon-btn,
 .close-btn {
   display: inline-flex;
   align-items: center;
@@ -118,6 +120,11 @@ body {
   line-height: 1;
   font-weight: 600;
   cursor: pointer;
+}
+
+.icon-btn:hover {
+  color: var(--text);
+  border-color: var(--accent);
 }
 
 .close-btn:hover {
@@ -346,6 +353,178 @@ body {
   opacity: 0.78;
 }
 
+.footer-toggle.needs-setup {
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #7dd3fc;
+}
+
+.settings-panel {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: clamp(10px, 2vmin, 16px);
+  border-radius: 10px;
+  background: rgba(11, 17, 32, 0.98);
+  overflow-y: auto;
+}
+
+.settings-panel.hidden {
+  display: none;
+}
+
+.settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.settings-head h2 {
+  font-size: clamp(13px, 2vmin, 17px);
+  font-weight: 600;
+}
+
+.settings-msg {
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #bae6fd;
+  font-size: 11.5px;
+}
+
+.settings-msg.error {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.4);
+  color: #fecaca;
+}
+
+.settings-msg.hidden {
+  display: none;
+}
+
+.settings-section {
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 2px;
+  border-bottom: 1px solid rgba(51, 65, 85, 0.55);
+}
+
+.settings-section-head h3 {
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.mini-action-btn {
+  background: #1e293b;
+  color: var(--accent);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 5px;
+  padding: 2px 8px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mini-action-btn:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.16);
+}
+
+.mini-action-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.setting-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.setting-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.setting-desc {
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.switch-btn {
+  flex: 0 0 auto;
+  min-width: 44px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid #334155;
+  background: #1e293b;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.switch-btn.on {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.55);
+  color: #6ee7b7;
+}
+
+.switch-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.switch-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.status-badge {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.status-badge.missing {
+  background: #1e293b;
+  color: var(--muted);
+}
+
 .reset-unverified .bar-fill,
 .reset-unverified .ring-fill {
   opacity: 0.72;
@@ -375,6 +554,10 @@ html.overlay-mode .footer {
   visibility: hidden;
   opacity: 0;
   pointer-events: none;
+}
+
+html.overlay-mode .settings-panel {
+  display: none !important;
 }
 
 html.overlay-mode .provider-age {
@@ -591,6 +774,7 @@ html.overlay-mode .ring-track {
     font-size: 11px;
   }
 
+  .icon-btn,
   .close-btn {
     padding: 4px 6px;
     font-size: 11px;
@@ -705,6 +889,7 @@ html.overlay-mode .ring-track {
     font-size: 11px;
   }
 
+  .icon-btn,
   .close-btn {
     padding: 3px 7px;
     font-size: 11px;

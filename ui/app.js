@@ -28,10 +28,18 @@
   const viewBtn = document.getElementById("view-btn");
   const overlayBtn = document.getElementById("overlay-btn");
   const refreshBtn = document.getElementById("refresh-btn");
+  const settingsBtn = document.getElementById("settings-btn");
   const closeBtn = document.getElementById("close-btn");
-  const fadeModeBtn = document.getElementById("fade-mode-btn");
-  const agy3pBtn = document.getElementById("agy-3p-btn");
-  const autoRefreshBtn = document.getElementById("auto-refresh-btn");
+  const hooksStatusBtn = document.getElementById("hooks-status-btn");
+  const settingsPanel = document.getElementById("settings-panel");
+  const settingsCloseBtn = document.getElementById("settings-close-btn");
+  const settingsMsgEl = document.getElementById("settings-msg");
+  const enableAllHooksBtn = document.getElementById("enable-all-hooks-btn");
+  const settingRingBtn = document.getElementById("setting-ring-mode");
+  const settingFadeBtn = document.getElementById("setting-fade-monitor");
+  const settingAgy3pBtn = document.getElementById("setting-agy-3p");
+  const settingAutoRefreshBtn = document.getElementById("setting-auto-refresh");
+  const codexHookBadgeEl = document.getElementById("codex-hook-badge");
   const btnLabel = refreshBtn.querySelector(".btn-label");
   const bannerEl = document.getElementById("status-banner");
   const sseDotEl = document.getElementById("sse-dot");
@@ -206,36 +214,137 @@
     return formatCountdown(w).replace(/^Resets in /, "");
   }
 
+  function setSwitchUi(btn, enabled) {
+    if (!btn) return;
+    const on = Boolean(enabled);
+    btn.textContent = on ? "On" : "Off";
+    btn.classList.toggle("on", on);
+    btn.classList.toggle("off", !on);
+    btn.setAttribute("aria-pressed", String(on));
+  }
+
+  function showSettingsMsg(msg, isError = false) {
+    if (!settingsMsgEl) return;
+    if (!msg) {
+      settingsMsgEl.textContent = "";
+      settingsMsgEl.classList.add("hidden");
+      settingsMsgEl.classList.remove("error");
+      return;
+    }
+    settingsMsgEl.textContent = msg;
+    settingsMsgEl.classList.remove("hidden");
+    settingsMsgEl.classList.toggle("error", isError);
+  }
+
   function applyRingModeUi(active) {
     ringMode = active;
     document.documentElement.classList.toggle("ring-mode", active);
     document.body.classList.toggle("ring-mode", active);
     viewBtn.textContent = active ? "Bars" : "Rings";
+    setSwitchUi(settingRingBtn, active);
   }
 
   function applyAutoRefreshUi(enabled) {
     autoRefreshOnReset = Boolean(enabled);
-    if (!autoRefreshBtn) return;
-    autoRefreshBtn.textContent = autoRefreshOnReset
-      ? "Auto-refresh: On"
-      : "Auto-refresh: Off";
-    autoRefreshBtn.classList.toggle("off", !autoRefreshOnReset);
+    setSwitchUi(settingAutoRefreshBtn, autoRefreshOnReset);
   }
 
   function applyAgyThirdPartyUi(enabled) {
     showAgyThirdParty = Boolean(enabled);
-    if (!agy3pBtn) return;
-    agy3pBtn.textContent = showAgyThirdParty ? "Agy 3P: On" : "Agy 3P: Off";
-    agy3pBtn.classList.toggle("off", !showAgyThirdParty);
+    setSwitchUi(settingAgy3pBtn, showAgyThirdParty);
   }
 
   function applyOverlayFadeModeUi(enabled) {
     overlayFadeOnMonitor = Boolean(enabled);
-    if (!fadeModeBtn) return;
-    fadeModeBtn.textContent = overlayFadeOnMonitor
-      ? "Dim: Screen"
-      : "Dim: Away";
-    fadeModeBtn.classList.toggle("off", !overlayFadeOnMonitor);
+    setSwitchUi(settingFadeBtn, overlayFadeOnMonitor);
+  }
+
+  function renderSetupStatus(status) {
+    if (!status) return;
+    const map = {
+      claude: status.claude_hook,
+      "claude-ide": status.claude_ide_hook,
+      agy: status.agy_hook,
+      "agy-ide": status.agy_ide_hook,
+      autostart: status.autostart,
+    };
+
+    for (const btn of document.querySelectorAll("[data-setup-target]")) {
+      const target = btn.dataset.setupTarget;
+      const enabled = Boolean(map[target]);
+      btn.dataset.enabled = String(enabled);
+      setSwitchUi(btn, enabled);
+      btn.disabled = !status.cli_binary_available && target !== "autostart";
+    }
+
+    const hintClaude = document.getElementById("hint-claude");
+    if (hintClaude) {
+      hintClaude.textContent = status.claude_cli_installed
+        ? "statusLine instant updates (CLI found)"
+        : "Claude CLI not found on PATH";
+    }
+    const hintAgy = document.getElementById("hint-agy");
+    if (hintAgy) {
+      hintAgy.textContent = status.agy_cli_installed
+        ? "statusLine instant updates (CLI found)"
+        : "agy CLI not found on PATH";
+    }
+    const hintCodex = document.getElementById("hint-codex");
+    if (hintCodex) {
+      hintCodex.textContent = status.codex_sessions_exists
+        ? "Watching ~/.codex/sessions"
+        : "Sessions folder not created yet";
+    }
+    if (codexHookBadgeEl) {
+      codexHookBadgeEl.textContent = status.codex_sessions_exists ? "Active" : "Waiting";
+      codexHookBadgeEl.classList.toggle("missing", !status.codex_sessions_exists);
+    }
+
+    if (!status.cli_binary_available) {
+      showSettingsMsg(
+        "agentpacer.exe CLI binary not found next to tray app; build or install agentpacer-cli to toggle hooks.",
+        true
+      );
+    }
+
+    if (hooksStatusBtn) {
+      const configuredCount = [
+        status.claude_hook,
+        status.claude_ide_hook,
+        status.agy_hook,
+        status.agy_ide_hook,
+      ].filter(Boolean).length;
+      const missingRecommended =
+        (status.claude_cli_installed && !status.claude_hook) ||
+        (status.agy_cli_installed && (!status.agy_hook || !status.agy_ide_hook));
+      hooksStatusBtn.textContent =
+        configuredCount > 0 ? `Hooks: ${configuredCount}/4` : "Setup Hooks";
+      hooksStatusBtn.classList.toggle("needs-setup", missingRecommended || configuredCount === 0);
+    }
+  }
+
+  async function refreshSetupStatus() {
+    const invoke = window.__TAURI__?.core?.invoke;
+    if (!invoke) return;
+    try {
+      const status = await invoke("get_setup_status");
+      renderSetupStatus(status);
+    } catch {
+      // Ignore outside Tauri runtime.
+    }
+  }
+
+  function openSettingsPanel() {
+    if (!settingsPanel) return;
+    showSettingsMsg(null);
+    settingsPanel.classList.remove("hidden");
+    void refreshSetupStatus();
+  }
+
+  function closeSettingsPanel() {
+    if (!settingsPanel) return;
+    settingsPanel.classList.add("hidden");
+    showSettingsMsg(null);
   }
 
   function renderWindowRing(w) {
@@ -569,8 +678,9 @@
     await fetchCached();
     connectSse();
     void fetchLive();
+    void refreshSetupStatus();
 
-    viewBtn.addEventListener("click", () => {
+    const toggleRingMode = () => {
       const next = !ringMode;
       localStorage.setItem(VIEW_STYLE_KEY, next ? "rings" : "bars");
       applyRingModeUi(next);
@@ -579,39 +689,93 @@
       if (tauriInvoke) {
         void tauriInvoke("set_ring_mode", { enabled: next });
       }
+    };
+
+    const toggleFadeMonitor = () => {
+      const next = !overlayFadeOnMonitor;
+      applyOverlayFadeModeUi(next);
+      const tauriInvoke = window.__TAURI__?.core?.invoke;
+      if (tauriInvoke) {
+        void tauriInvoke("set_overlay_fade_on_monitor", { enabled: next });
+      }
+    };
+
+    const toggleAgyThirdParty = () => {
+      const next = !showAgyThirdParty;
+      localStorage.setItem(SHOW_AGY_3P_KEY, String(next));
+      applyAgyThirdPartyUi(next);
+      if (lastReport) renderReport(lastReport);
+      const tauriInvoke = window.__TAURI__?.core?.invoke;
+      if (tauriInvoke) {
+        void tauriInvoke("set_show_agy_third_party", { enabled: next });
+      }
+    };
+
+    const toggleAutoRefresh = () => {
+      const next = !autoRefreshOnReset;
+      applyAutoRefreshUi(next);
+      const tauriInvoke = window.__TAURI__?.core?.invoke;
+      if (tauriInvoke) {
+        void tauriInvoke("set_auto_refresh_on_reset", { enabled: next });
+      }
+    };
+
+    viewBtn.addEventListener("click", toggleRingMode);
+    if (settingRingBtn) settingRingBtn.addEventListener("click", toggleRingMode);
+    if (settingFadeBtn) settingFadeBtn.addEventListener("click", toggleFadeMonitor);
+    if (settingAgy3pBtn) settingAgy3pBtn.addEventListener("click", toggleAgyThirdParty);
+    if (settingAutoRefreshBtn) settingAutoRefreshBtn.addEventListener("click", toggleAutoRefresh);
+
+    if (settingsBtn) {
+      settingsBtn.addEventListener("click", () => {
+        if (settingsPanel && !settingsPanel.classList.contains("hidden")) {
+          closeSettingsPanel();
+        } else {
+          openSettingsPanel();
+        }
+      });
+    }
+    if (hooksStatusBtn) hooksStatusBtn.addEventListener("click", openSettingsPanel);
+    if (settingsCloseBtn) settingsCloseBtn.addEventListener("click", closeSettingsPanel);
+
+    document.addEventListener("keydown", (evt) => {
+      if (evt.key === "Escape" && settingsPanel && !settingsPanel.classList.contains("hidden")) {
+        closeSettingsPanel();
+      }
     });
 
-    if (fadeModeBtn) {
-      fadeModeBtn.addEventListener("click", () => {
-        const next = !overlayFadeOnMonitor;
-        applyOverlayFadeModeUi(next);
+    for (const btn of document.querySelectorAll("[data-setup-target]")) {
+      btn.addEventListener("click", async () => {
         const tauriInvoke = window.__TAURI__?.core?.invoke;
-        if (tauriInvoke) {
-          void tauriInvoke("set_overlay_fade_on_monitor", { enabled: next });
+        if (!tauriInvoke) return;
+        const target = btn.dataset.setupTarget;
+        const next = btn.dataset.enabled !== "true";
+        btn.disabled = true;
+        showSettingsMsg(null);
+        try {
+          const status = await tauriInvoke("set_setup_target", { target, enabled: next });
+          renderSetupStatus(status);
+        } catch (err) {
+          showSettingsMsg(String(err), true);
+          await refreshSetupStatus();
         }
       });
     }
 
-    if (agy3pBtn) {
-      agy3pBtn.addEventListener("click", () => {
-        const next = !showAgyThirdParty;
-        localStorage.setItem(SHOW_AGY_3P_KEY, String(next));
-        applyAgyThirdPartyUi(next);
-        if (lastReport) renderReport(lastReport);
+    if (enableAllHooksBtn) {
+      enableAllHooksBtn.addEventListener("click", async () => {
         const tauriInvoke = window.__TAURI__?.core?.invoke;
-        if (tauriInvoke) {
-          void tauriInvoke("set_show_agy_third_party", { enabled: next });
-        }
-      });
-    }
-
-    if (autoRefreshBtn) {
-      autoRefreshBtn.addEventListener("click", () => {
-        const next = !autoRefreshOnReset;
-        applyAutoRefreshUi(next);
-        const tauriInvoke = window.__TAURI__?.core?.invoke;
-        if (tauriInvoke) {
-          void tauriInvoke("set_auto_refresh_on_reset", { enabled: next });
+        if (!tauriInvoke) return;
+        enableAllHooksBtn.disabled = true;
+        showSettingsMsg(null);
+        try {
+          const status = await tauriInvoke("enable_all_detected_hooks");
+          renderSetupStatus(status);
+          showSettingsMsg("Enabled live hooks for detected providers.");
+        } catch (err) {
+          showSettingsMsg(String(err), true);
+        } finally {
+          enableAllHooksBtn.disabled = false;
         }
       });
     }
@@ -670,10 +834,15 @@
         const active = Boolean(evt.payload);
         document.documentElement.classList.toggle("overlay-mode", active);
         document.body.classList.toggle("overlay-mode", active);
-        if (!active) {
+        if (active) {
+          closeSettingsPanel();
+        } else {
           document.documentElement.classList.remove("overlay-hovered");
           document.body.classList.remove("overlay-hovered");
         }
+      });
+      await listen("open-settings", () => {
+        openSettingsPanel();
       });
       await listen("overlay-hover", (evt) => {
         const hovered = Boolean(evt.payload);

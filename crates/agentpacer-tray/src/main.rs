@@ -10,6 +10,11 @@ use std::time::Duration;
 use agentpacer_core::config::AppConfig;
 use agentpacer_core::paths::{app_config_dir, app_data_dir, config_file_path};
 use agentpacer_core::schema::{ProviderId, ProviderStatus, QuotaWindow, UsageReport};
+use agentpacer_core::setup::{
+    HookTarget, SetupStatus, apply_setup,
+    enable_all_detected_hooks as core_enable_all_detected_hooks, inspect_setup_status,
+    resolve_cli_executable, resolve_tray_executable,
+};
 use agentpacer_core::store::StateStore;
 use agentpacer_server::{ServerConfig, serve};
 use chrono::{DateTime, Utc};
@@ -31,7 +36,6 @@ struct OverlayState {
 #[derive(Default)]
 struct OverlayFadeModeState {
     enabled: AtomicBool,
-    menu_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
 }
 
 const RESET_AUTO_REFRESH_GRACE_SECS: i64 = 15;
@@ -39,13 +43,11 @@ const RESET_AUTO_REFRESH_GRACE_SECS: i64 = 15;
 #[derive(Default)]
 struct RingModeState {
     enabled: AtomicBool,
-    menu_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
 }
 
 #[derive(Default)]
 struct AgyThirdPartyState {
     enabled: AtomicBool,
-    menu_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
 }
 
 #[derive(Default)]
@@ -56,7 +58,6 @@ struct MinSizeState {
 #[derive(Default)]
 struct AutoRefreshState {
     enabled: AtomicBool,
-    menu_item: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
 }
 
 #[tauri::command]
@@ -109,6 +110,34 @@ fn start_window_drag(win: tauri::WebviewWindow) {
     let _ = win.start_dragging();
 }
 
+#[tauri::command]
+fn get_setup_status() -> SetupStatus {
+    inspect_setup_status()
+}
+
+#[tauri::command]
+fn set_setup_target(target: String, enabled: bool) -> Result<SetupStatus, String> {
+    let parsed = HookTarget::from_str_id(&target)
+        .ok_or_else(|| format!("unknown setup target: {target}"))?;
+    let cli_exe = match parsed {
+        HookTarget::Autostart => resolve_tray_executable(),
+        _ => resolve_cli_executable().ok_or_else(|| {
+            "agentpacer.exe CLI binary not found next to tray app or on PATH; build or install agentpacer-cli first".to_string()
+        })?,
+    };
+    let tray_exe = resolve_tray_executable();
+    apply_setup(parsed, &cli_exe, &tray_exe, false, !enabled)?;
+    Ok(inspect_setup_status())
+}
+
+#[tauri::command]
+fn enable_all_detected_hooks() -> Result<SetupStatus, String> {
+    let cli_exe = resolve_cli_executable().ok_or_else(|| {
+        "agentpacer.exe CLI binary not found next to tray app or on PATH; build or install agentpacer-cli first".to_string()
+    })?;
+    core_enable_all_detected_hooks(&cli_exe)
+}
+
 fn parse_port_arg(default_port: u16) -> u16 {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -156,14 +185,12 @@ fn main() {
         .manage(OverlayState::default())
         .manage(OverlayFadeModeState {
             enabled: AtomicBool::new(initial_overlay_fade_monitor),
-            menu_item: Mutex::new(None),
         })
         .manage(RingModeState::default())
         .manage(AgyThirdPartyState::default())
         .manage(MinSizeState::default())
         .manage(AutoRefreshState {
             enabled: AtomicBool::new(initial_auto_refresh),
-            menu_item: Mutex::new(None),
         })
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             let state = app.state::<OverlayState>();
@@ -183,6 +210,9 @@ fn main() {
             set_show_agy_third_party,
             get_auto_refresh_on_reset,
             set_auto_refresh_on_reset,
+            get_setup_status,
+            set_setup_target,
+            enable_all_detected_hooks,
             hide_main_window,
             start_window_drag
         ])
@@ -190,63 +220,29 @@ fn main() {
             let open_item = MenuItem::with_id(app, "open", "Open AgentPacer", true, None::<&str>)?;
             let overlay_item =
                 CheckMenuItem::with_id(app, "overlay", "Overlay Mode", true, false, None::<&str>)?;
-            let overlay_fade_item = CheckMenuItem::with_id(
-                app,
-                "overlay_fade_monitor",
-                "Fade Overlay on Monitor",
-                true,
-                initial_overlay_fade_monitor,
-                None::<&str>,
-            )?;
-            let rings_item =
-                CheckMenuItem::with_id(app, "rings", "Ring Gauges", true, false, None::<&str>)?;
-            let agy_3p_item = CheckMenuItem::with_id(
-                app,
-                "agy_third_party",
-                "Show Antigravity Claude/GPT",
-                true,
-                false,
-                None::<&str>,
-            )?;
-            let auto_refresh_item = CheckMenuItem::with_id(
-                app,
-                "auto_refresh",
-                "Auto-Refresh on Reset",
-                true,
-                initial_auto_refresh,
-                None::<&str>,
-            )?;
             let refresh_item =
                 MenuItem::with_id(app, "refresh", "Refresh Now", true, None::<&str>)?;
+            let settings_item = MenuItem::with_id(
+                app,
+                "settings",
+                "Settings & Live Hooks…",
+                true,
+                None::<&str>,
+            )?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
                 &[
                     &open_item,
                     &overlay_item,
-                    &overlay_fade_item,
-                    &rings_item,
-                    &agy_3p_item,
-                    &auto_refresh_item,
                     &refresh_item,
+                    &settings_item,
                     &quit_item,
                 ],
             )?;
 
             if let Ok(mut guard) = app.state::<OverlayState>().menu_item.lock() {
                 *guard = Some(overlay_item);
-            }
-            if let Ok(mut guard) = app.state::<OverlayFadeModeState>().menu_item.lock() {
-                *guard = Some(overlay_fade_item);
-            }
-            if let Ok(mut guard) = app.state::<RingModeState>().menu_item.lock() {
-                *guard = Some(rings_item);
-            }
-            if let Ok(mut guard) = app.state::<AgyThirdPartyState>().menu_item.lock() {
-                *guard = Some(agy_3p_item);
-            }
-            if let Ok(mut guard) = app.state::<AutoRefreshState>().menu_item.lock() {
-                *guard = Some(auto_refresh_item);
             }
 
             let icon = Image::from_bytes(include_bytes!("../icons/icon.png"))?;
@@ -274,31 +270,6 @@ fn main() {
                         let next = !app.state::<OverlayState>().enabled.load(Ordering::SeqCst);
                         apply_overlay_mode(app, next);
                     }
-                    "overlay_fade_monitor" => {
-                        let next = !app
-                            .state::<OverlayFadeModeState>()
-                            .enabled
-                            .load(Ordering::SeqCst);
-                        apply_overlay_fade_on_monitor(app, next);
-                    }
-                    "rings" => {
-                        let next = !app.state::<RingModeState>().enabled.load(Ordering::SeqCst);
-                        apply_ring_mode(app, next);
-                    }
-                    "agy_third_party" => {
-                        let next = !app
-                            .state::<AgyThirdPartyState>()
-                            .enabled
-                            .load(Ordering::SeqCst);
-                        apply_show_agy_third_party(app, next);
-                    }
-                    "auto_refresh" => {
-                        let next = !app
-                            .state::<AutoRefreshState>()
-                            .enabled
-                            .load(Ordering::SeqCst);
-                        apply_auto_refresh_on_reset(app, next);
-                    }
                     "refresh" => {
                         let is_overlay = app.state::<OverlayState>().enabled.load(Ordering::SeqCst);
                         if is_overlay {
@@ -306,6 +277,15 @@ fn main() {
                         } else {
                             show_main_window(app, true);
                         }
+                    }
+                    "settings" => {
+                        let is_overlay = app.state::<OverlayState>().enabled.load(Ordering::SeqCst);
+                        if is_overlay {
+                            apply_overlay_mode(app, false);
+                        } else {
+                            show_main_window(app, false);
+                        }
+                        let _ = app.emit("open-settings", ());
                     }
                     "quit" => {
                         if let Some(win) = app.get_webview_window("main") {
@@ -427,11 +407,6 @@ fn is_cursor_inside_rect(
 fn apply_overlay_fade_on_monitor(app: &tauri::AppHandle, enabled: bool) {
     let state = app.state::<OverlayFadeModeState>();
     state.enabled.store(enabled, Ordering::SeqCst);
-    if let Ok(guard) = state.menu_item.lock()
-        && let Some(item) = guard.as_ref()
-    {
-        let _ = item.set_checked(enabled);
-    }
 
     let cfg_path = config_file_path(&app_config_dir());
     if let Ok(mut cfg) = AppConfig::load_from(&cfg_path) {
@@ -512,11 +487,6 @@ fn spawn_overlay_hover_watcher(app: tauri::AppHandle, generation: u64) {
 fn apply_ring_mode(app: &tauri::AppHandle, enabled: bool) {
     let state = app.state::<RingModeState>();
     state.enabled.store(enabled, Ordering::SeqCst);
-    if let Ok(guard) = state.menu_item.lock()
-        && let Some(item) = guard.as_ref()
-    {
-        let _ = item.set_checked(enabled);
-    }
 
     let _ = app.emit("ring-mode-changed", enabled);
 }
@@ -524,11 +494,6 @@ fn apply_ring_mode(app: &tauri::AppHandle, enabled: bool) {
 fn apply_show_agy_third_party(app: &tauri::AppHandle, enabled: bool) {
     let state = app.state::<AgyThirdPartyState>();
     state.enabled.store(enabled, Ordering::SeqCst);
-    if let Ok(guard) = state.menu_item.lock()
-        && let Some(item) = guard.as_ref()
-    {
-        let _ = item.set_checked(enabled);
-    }
 
     if let Some(win) = app.get_webview_window("main") {
         sync_window_min_size(app, &win);
@@ -594,11 +559,6 @@ fn sync_window_min_size(app: &tauri::AppHandle, win: &tauri::WebviewWindow) {
 fn apply_auto_refresh_on_reset(app: &tauri::AppHandle, enabled: bool) {
     let state = app.state::<AutoRefreshState>();
     state.enabled.store(enabled, Ordering::SeqCst);
-    if let Ok(guard) = state.menu_item.lock()
-        && let Some(item) = guard.as_ref()
-    {
-        let _ = item.set_checked(enabled);
-    }
 
     let cfg_path = config_file_path(&app_config_dir());
     if let Ok(mut cfg) = AppConfig::load_from(&cfg_path) {

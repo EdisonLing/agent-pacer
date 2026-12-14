@@ -35,6 +35,15 @@
             <span class="btn-label">Refresh</span>
           </button>
           <button
+            id="settings-btn"
+            class="icon-btn"
+            type="button"
+            title="Settings & Live Hooks"
+            aria-label="Settings and Live Hooks"
+          >
+            &#9881;
+          </button>
+          <button
             id="close-btn"
             class="close-btn"
             type="button"
@@ -53,31 +62,180 @@
         <span id="generated-at">Zero-token local monitor</span>
         <div class="footer-actions">
           <button
-            id="fade-mode-btn"
-            class="footer-toggle off"
-            type="button"
-            title="Dim: Away fades overlay unless hovered; Dim: Screen stays solid on a side monitor and fades when your mouse enters that screen"
-          >
-            Dim: Away
-          </button>
-          <button
-            id="agy-3p-btn"
-            class="footer-toggle off"
-            type="button"
-            title="Show or hide Antigravity's Claude & GPT quota pool"
-          >
-            Agy 3P: Off
-          </button>
-          <button
-            id="auto-refresh-btn"
+            id="hooks-status-btn"
             class="footer-toggle"
             type="button"
-            title="When on, verifies quota once ~15s after a reset while visible; when off, stays at optimistic 100% until passive hook or manual refresh"
+            title="Configure live IDE/CLI hooks and display preferences"
           >
-            Auto-refresh: On
+            Hooks & Settings
           </button>
         </div>
       </footer>
+
+      <div
+        id="settings-panel"
+        class="settings-panel hidden"
+        role="dialog"
+        aria-label="Settings and Live Hooks"
+      >
+        <div class="settings-head">
+          <h2>Settings &amp; Live Hooks</h2>
+          <button
+            id="settings-close-btn"
+            class="close-btn"
+            type="button"
+            title="Back to quotas"
+            aria-label="Close settings"
+          >
+            &times;
+          </button>
+        </div>
+
+        <div id="settings-msg" class="settings-msg hidden"></div>
+
+        <section class="settings-section">
+          <div class="settings-section-head">
+            <h3>Live Hooks &amp; Startup</h3>
+            <button
+              id="enable-all-hooks-btn"
+              class="mini-action-btn"
+              type="button"
+              title="Enable CLI & IDE live hooks for detected providers"
+            >
+              Enable All
+            </button>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">Claude CLI</span>
+              <span class="setting-desc" id="hint-claude">statusLine instant updates</span>
+            </div>
+            <button
+              class="switch-btn off"
+              type="button"
+              data-setup-target="claude"
+              aria-pressed="false"
+            >
+              Off
+            </button>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">Claude IDE</span>
+              <span class="setting-desc" id="hint-claude-ide">VS Code / JetBrains Stop hook</span>
+            </div>
+            <button
+              class="switch-btn off"
+              type="button"
+              data-setup-target="claude-ide"
+              aria-pressed="false"
+            >
+              Off
+            </button>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">Antigravity CLI</span>
+              <span class="setting-desc" id="hint-agy">statusLine instant updates</span>
+            </div>
+            <button
+              class="switch-btn off"
+              type="button"
+              data-setup-target="agy"
+              aria-pressed="false"
+            >
+              Off
+            </button>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">Antigravity IDE / 2.0</span>
+              <span class="setting-desc" id="hint-agy-ide">Global hooks.json Stop trigger</span>
+            </div>
+            <button
+              class="switch-btn off"
+              type="button"
+              data-setup-target="agy-ide"
+              aria-pressed="false"
+            >
+              Off
+            </button>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">Codex CLI / IDE</span>
+              <span class="setting-desc" id="hint-codex">Automatic rollout log watcher</span>
+            </div>
+            <span id="codex-hook-badge" class="status-badge">Auto</span>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">Start on Login</span>
+              <span class="setting-desc" id="hint-autostart">Launch AgentPacer silently in tray</span>
+            </div>
+            <button
+              class="switch-btn off"
+              type="button"
+              data-setup-target="autostart"
+              aria-pressed="false"
+            >
+              Off
+            </button>
+          </div>
+        </section>
+
+        <section class="settings-section">
+          <div class="settings-section-head">
+            <h3>Display &amp; Overlay</h3>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">Circular Ring Gauges</span>
+              <span class="setting-desc">Compact rings instead of bars</span>
+            </div>
+            <button id="setting-ring-mode" class="switch-btn off" type="button" aria-pressed="false">
+              Off
+            </button>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">Fade Overlay on Monitor</span>
+              <span class="setting-desc">Solid on side monitors; fades when cursor enters</span>
+            </div>
+            <button id="setting-fade-monitor" class="switch-btn off" type="button" aria-pressed="false">
+              Off
+            </button>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">Show Antigravity Claude/GPT</span>
+              <span class="setting-desc">Include 3P pool (uncheck for aligned rings)</span>
+            </div>
+            <button id="setting-agy-3p" class="switch-btn off" type="button" aria-pressed="false">
+              Off
+            </button>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">Auto-Refresh on Reset</span>
+              <span class="setting-desc">Verify once ~15s post-reset while visible</span>
+            </div>
+            <button id="setting-auto-refresh" class="switch-btn on" type="button" aria-pressed="true">
+              On
+            </button>
+          </div>
+        </section>
+      </div>
     </div>
 
     <div class="resize-handle resize-n" data-resize="North"></div>

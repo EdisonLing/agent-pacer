@@ -1,4 +1,3 @@
-use std::fs;
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::process::Command;
@@ -8,6 +7,9 @@ use agentpacer_core::config::AppConfig;
 use agentpacer_core::paths::{
     agy_hooks_path, agy_settings_path, app_config_dir, app_data_dir, claude_settings_path,
     codex_sessions_dir, config_file_path, redact_home_path, state_file_path,
+};
+use agentpacer_core::setup::{
+    check_agy_hook, check_agy_ide_hook, check_claude_hook, check_claude_ide_hook,
 };
 use serde::Serialize;
 
@@ -50,21 +52,43 @@ pub fn run(json: bool) -> i32 {
 
     let clis = vec![probe_cli("claude"), probe_cli("codex"), probe_cli("agy")];
 
+    let claude_path = claude_settings_path();
+    let agy_path = agy_settings_path();
+    let agy_ide_path = agy_hooks_path();
+
     let hooks = vec![
-        check_hook(
-            "claude",
-            claude_settings_path().as_deref(),
-            "ingest claude",
-            cfg.claude_statusline_passthrough.is_some(),
-        ),
-        check_claude_ide_hook(claude_settings_path().as_deref()),
-        check_hook(
-            "agy",
-            agy_settings_path().as_deref(),
-            "ingest agy",
-            cfg.agy_statusline_passthrough.is_some(),
-        ),
-        check_agy_ide_hook(agy_hooks_path().as_deref()),
+        HookCheck {
+            provider: "claude",
+            settings_path: claude_path
+                .as_deref()
+                .map(|p| redact_home_path(&p.to_string_lossy())),
+            configured: check_claude_hook(claude_path.as_deref()),
+            passthrough_saved: cfg.claude_statusline_passthrough.is_some(),
+        },
+        HookCheck {
+            provider: "claude-ide",
+            settings_path: claude_path
+                .as_deref()
+                .map(|p| redact_home_path(&p.to_string_lossy())),
+            configured: check_claude_ide_hook(claude_path.as_deref()),
+            passthrough_saved: false,
+        },
+        HookCheck {
+            provider: "agy",
+            settings_path: agy_path
+                .as_deref()
+                .map(|p| redact_home_path(&p.to_string_lossy())),
+            configured: check_agy_hook(agy_path.as_deref()),
+            passthrough_saved: cfg.agy_statusline_passthrough.is_some(),
+        },
+        HookCheck {
+            provider: "agy-ide",
+            settings_path: agy_ide_path
+                .as_deref()
+                .map(|p| redact_home_path(&p.to_string_lossy())),
+            configured: check_agy_ide_hook(agy_ide_path.as_deref()),
+            passthrough_saved: false,
+        },
     ];
 
     let codex_dir = codex_sessions_dir();
@@ -205,100 +229,4 @@ fn build_version_command(bin: &Path) -> Command {
     let mut cmd = Command::new(bin);
     cmd.arg("--version");
     cmd
-}
-
-fn check_hook(
-    provider: &'static str,
-    path: Option<&Path>,
-    needle: &str,
-    passthrough_saved: bool,
-) -> HookCheck {
-    let redacted = path.map(|p| redact_home_path(&p.to_string_lossy()));
-    let configured = path
-        .and_then(|p| fs::read_to_string(p).ok())
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| {
-            v.get("statusLine")
-                .and_then(|sl| sl.get("command"))
-                .and_then(|c| c.as_str())
-                .map(|c| c.contains(needle) && sl_enabled(&v))
-        })
-        .unwrap_or(false);
-
-    HookCheck {
-        provider,
-        settings_path: redacted,
-        configured,
-        passthrough_saved,
-    }
-}
-
-fn sl_enabled(v: &serde_json::Value) -> bool {
-    v.get("statusLine")
-        .and_then(|sl| sl.get("enabled"))
-        .and_then(|e| e.as_bool())
-        .unwrap_or(true)
-}
-
-fn check_agy_ide_hook(path: Option<&Path>) -> HookCheck {
-    let redacted = path.map(|p| redact_home_path(&p.to_string_lossy()));
-    let configured = path
-        .and_then(|p| fs::read_to_string(p).ok())
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| {
-            let entry = v.get("agentpacer")?;
-            let enabled = entry
-                .get("enabled")
-                .and_then(|e| e.as_bool())
-                .unwrap_or(true);
-            let has_stop = entry
-                .get("Stop")
-                .and_then(|arr| arr.as_array())
-                .is_some_and(|arr| {
-                    arr.iter().any(|h| {
-                        h.get("command")
-                            .and_then(|c| c.as_str())
-                            .is_some_and(|cmd| cmd.contains("notify agy"))
-                    })
-                });
-            Some(enabled && has_stop)
-        })
-        .unwrap_or(false);
-
-    HookCheck {
-        provider: "agy-ide",
-        settings_path: redacted,
-        configured,
-        passthrough_saved: false,
-    }
-}
-
-fn check_claude_ide_hook(path: Option<&Path>) -> HookCheck {
-    let redacted = path.map(|p| redact_home_path(&p.to_string_lossy()));
-    let configured = path
-        .and_then(|p| fs::read_to_string(p).ok())
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| {
-            let stop = v.get("hooks")?.get("Stop")?.as_array()?;
-            Some(stop.iter().any(|group| {
-                group
-                    .get("hooks")
-                    .and_then(|arr| arr.as_array())
-                    .is_some_and(|arr| {
-                        arr.iter().any(|h| {
-                            h.get("command")
-                                .and_then(|c| c.as_str())
-                                .is_some_and(|cmd| cmd.contains("notify claude"))
-                        })
-                    })
-            }))
-        })
-        .unwrap_or(false);
-
-    HookCheck {
-        provider: "claude-ide",
-        settings_path: redacted,
-        configured,
-        passthrough_saved: false,
-    }
 }

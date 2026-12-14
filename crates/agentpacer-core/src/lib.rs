@@ -6,5 +6,6 @@ pub mod paths;
 pub mod providers;
 pub mod refresh;
 pub mod schema;
+pub mod setup;
 pub mod store;
 pub mod time;
