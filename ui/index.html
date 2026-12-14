@@ -60,14 +60,23 @@
 
       <footer class="footer">
         <span id="generated-at">Zero-token local monitor</span>
-        <div class="footer-actions">
+        <div id="setup-nudge" class="setup-nudge hidden">
           <button
-            id="hooks-status-btn"
-            class="footer-toggle"
+            id="setup-nudge-enable"
+            class="footer-toggle needs-setup"
             type="button"
-            title="Configure live IDE/CLI hooks and display preferences"
+            title="Enable live updates for detected CLIs/IDEs (manage anytime in Settings)"
           >
-            Hooks & Settings
+            Enable live hooks
+          </button>
+          <button
+            id="setup-nudge-dismiss"
+            class="nudge-dismiss"
+            type="button"
+            title="Dismiss (manage anytime in Settings & Live Hooks)"
+            aria-label="Dismiss setup prompt"
+          >
+            &times;
           </button>
         </div>
       </footer>

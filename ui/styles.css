@@ -358,6 +358,33 @@ body {
   color: #7dd3fc;
 }
 
+.setup-nudge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.setup-nudge.hidden {
+  display: none;
+}
+
+.nudge-dismiss {
+  background: transparent;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 5px;
+  padding: 2px 6px;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: clamp(10.5px, 1.3vmin, 12px);
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.nudge-dismiss:hover {
+  color: var(--text);
+  border-color: rgba(148, 163, 184, 0.5);
+}
+
 .settings-panel {
   position: absolute;
   inset: 0;

@@ -12,6 +12,7 @@
 
   const VIEW_STYLE_KEY = "agentpacer.viewStyle";
   const SHOW_AGY_3P_KEY = "agentpacer.showAgyThirdParty";
+  const DISMISSED_SETUP_KEY = "agentpacer.dismissedSetupSig";
   const RING_RADIUS = 25;
   const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
@@ -30,7 +31,9 @@
   const refreshBtn = document.getElementById("refresh-btn");
   const settingsBtn = document.getElementById("settings-btn");
   const closeBtn = document.getElementById("close-btn");
-  const hooksStatusBtn = document.getElementById("hooks-status-btn");
+  const setupNudgeEl = document.getElementById("setup-nudge");
+  const setupNudgeEnableBtn = document.getElementById("setup-nudge-enable");
+  const setupNudgeDismissBtn = document.getElementById("setup-nudge-dismiss");
   const settingsPanel = document.getElementById("settings-panel");
   const settingsCloseBtn = document.getElementById("settings-close-btn");
   const settingsMsgEl = document.getElementById("settings-msg");
@@ -307,19 +310,28 @@
       );
     }
 
-    if (hooksStatusBtn) {
-      const configuredCount = [
-        status.claude_hook,
-        status.claude_ide_hook,
-        status.agy_hook,
-        status.agy_ide_hook,
-      ].filter(Boolean).length;
-      const missingRecommended =
-        (status.claude_cli_installed && !status.claude_hook) ||
-        (status.agy_cli_installed && (!status.agy_hook || !status.agy_ide_hook));
-      hooksStatusBtn.textContent =
-        configuredCount > 0 ? `Hooks: ${configuredCount}/4` : "Setup Hooks";
-      hooksStatusBtn.classList.toggle("needs-setup", missingRecommended || configuredCount === 0);
+    if (setupNudgeEl && setupNudgeEnableBtn) {
+      const missing = [];
+      if (status.claude_cli_installed) {
+        if (!status.claude_hook) missing.push("Claude CLI");
+        if (!status.claude_ide_hook) missing.push("Claude IDE");
+      }
+      if (status.agy_cli_installed) {
+        if (!status.agy_hook) missing.push("Antigravity CLI");
+        if (!status.agy_ide_hook) missing.push("Antigravity IDE");
+      }
+      const sig = missing.join(",");
+      setupNudgeEl.dataset.sig = sig;
+      const dismissed = Boolean(sig) && localStorage.getItem(DISMISSED_SETUP_KEY) === sig;
+      const showNudge = status.cli_binary_available && missing.length > 0 && !dismissed;
+      setupNudgeEl.classList.toggle("hidden", !showNudge);
+      if (showNudge) {
+        setupNudgeEnableBtn.textContent =
+          missing.length === 1
+            ? "Enable 1 live hook"
+            : `Enable ${missing.length} live hooks`;
+        setupNudgeEnableBtn.title = `Enable live updates for: ${missing.join(", ")} (manage anytime in Settings)`;
+      }
     }
   }
 
@@ -735,7 +747,31 @@
         }
       });
     }
-    if (hooksStatusBtn) hooksStatusBtn.addEventListener("click", openSettingsPanel);
+    if (setupNudgeEnableBtn) {
+      setupNudgeEnableBtn.addEventListener("click", async () => {
+        const tauriInvoke = window.__TAURI__?.core?.invoke;
+        if (!tauriInvoke) return;
+        setupNudgeEnableBtn.disabled = true;
+        try {
+          localStorage.removeItem(DISMISSED_SETUP_KEY);
+          const status = await tauriInvoke("enable_all_detected_hooks");
+          renderSetupStatus(status);
+        } catch (err) {
+          showBanner(`Hook setup failed: ${err}`);
+        } finally {
+          setupNudgeEnableBtn.disabled = false;
+        }
+      });
+    }
+    if (setupNudgeDismissBtn && setupNudgeEl) {
+      setupNudgeDismissBtn.addEventListener("click", () => {
+        const sig = setupNudgeEl.dataset.sig || "";
+        if (sig) {
+          localStorage.setItem(DISMISSED_SETUP_KEY, sig);
+        }
+        setupNudgeEl.classList.add("hidden");
+      });
+    }
     if (settingsCloseBtn) settingsCloseBtn.addEventListener("click", closeSettingsPanel);
 
     document.addEventListener("keydown", (evt) => {
