@@ -11,9 +11,19 @@
   - **OpenAI Codex CLI (`codex`):** Passive `~/.codex/sessions/.../rollout-*.jsonl` tail watcher + zero-token `codex app-server --stdio` (`account/rateLimits/read`) refresh.
   - **Google Antigravity (`agy`):** Passive `statusLine` hook ingestion + zero-token `agy usage --json` refresh.
 - **Zero Periodic Background Polling:** Active refreshes run only on tray open, manual refresh, or on-demand API/CLI calls, protected by single-flight coalescing and a `30s` per-provider cooldown (`10s` hard safety floor).
-- **Countdown-First Display:** Taskbar tooltip, tray cards, CLI output, and `/v1/usage` emphasize remaining time until reset (`resets_in_human`, e.g. `3h 45m`, `1d 22h`) alongside exact UTC `resets_at` timestamps.
+- **Countdown-First Remaining Capacity:** Taskbar tooltip, desktop cards, CLI output, and `/v1/usage` emphasize **% remaining** (`76% left`) and remaining time until reset (`resets_in_human`, e.g. `3h 45m`, `1d 22h`) alongside exact UTC `resets_at` timestamps.
+- **Standalone Frameless Tray App & Click-Through HUD Overlay:** Launches as a close-to-tray frameless window with pixel-locked translucent **Overlay Mode**, side-monitor fade (`Dim: Away` / `Dim: Screen`), toggleable **Ring Gauges** or progress bars, dynamic portrait/landscape layout, priority provider highlight, compact per-vendor age indicator (`now`, `<5m`, `<15m`, `<1h`, `<12h`, `>12h`), and hybrid optimistic reset handling.
 - **Local-First Atomic State:** Snapshots persist atomically to OS user data storage (`%LOCALAPPDATA%\agentpacer\state.json` on Windows, `~/.local/share/agentpacer/state.json` on Linux, `~/Library/Application Support/agentpacer/state.json` on macOS).
 - **Security & Privacy First:** Binds strictly to `127.0.0.1:47821`, validates `Host` headers, closes CORS by default, and strips emails, account IDs, workspace paths, and transcripts at ingestion time.
+
+## Desktop & Overlay Experience
+
+- **Frameless Custom-Topbar Window:** Left-clicking the tray icon opens a resizable desktop window (`440×580` default) with a draggable header, close-to-tray `×` control, and 8-way edge/corner resize handles. Cards automatically switch between stacked vertical rows and side-by-side horizontal columns when the window is wider than tall.
+- **Pixel-Locked Translucent Overlay:** Clicking **Overlay** (or toggling **Overlay Mode** in the tray menu) hides window chrome in place so gauges never shift, enables always-on-top cursor passthrough, and supports two cursor-fade modes via the footer **Dim** toggle:
+  - `Dim: Away` — dims the overlay when your cursor is away and brightens on hover.
+  - `Dim: Screen` — stays solid when your cursor is on another display (ideal for side monitors) and fades whenever your cursor enters the overlay's screen.
+- **Compact Rings, Alignment & Priority Hint:** Switch between **Bars** and circular **Rings**; toggle **Agy 3P** (`Off` by default) to hide Antigravity's third-party Claude/GPT pool for uniform 3-card alignment; spot whichever active provider's `7d` quota resets soonest (with `> 5%` left on both `5h` and `7d`) via a subtle accent highlight.
+- **Live Per-Vendor Age & Hybrid Resets:** Each card header shows a compact grey age label (`now`, `<5m`, `<15m`, `<1h`, `<12h`, `>12h`) ticked locally from `observed_at` (with full timestamp and telemetry source on hover). Passed resets immediately show an optimistic `100% left` and, when **Auto-refresh** is on while visible, run one targeted verification refresh 15s post-reset.
 
 ## Repository Layout
 
