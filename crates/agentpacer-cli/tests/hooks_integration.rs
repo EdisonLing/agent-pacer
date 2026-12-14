@@ -58,6 +58,13 @@ impl IsolatedEnv {
             .join("settings.json")
     }
 
+    fn agy_hooks_path(&self) -> PathBuf {
+        self.home_dir
+            .join(".gemini")
+            .join("config")
+            .join("hooks.json")
+    }
+
     fn config_path(&self) -> PathBuf {
         self.config_dir.join("config.toml")
     }
@@ -395,5 +402,110 @@ fn setup_is_idempotent_and_preserves_original_passthrough() {
     assert_eq!(
         read_json(&env.agy_settings_path())["statusLine"]["command"].as_str(),
         Some(agy_orig)
+    );
+}
+
+#[test]
+fn setup_agy_ide_merges_hooks_json_and_notify_outputs_empty_json() {
+    let env = IsolatedEnv::new();
+    fs::create_dir_all(env.agy_hooks_path().parent().unwrap()).unwrap();
+    fs::write(
+        env.agy_hooks_path(),
+        serde_json::to_string_pretty(&json!({
+            "existing-lint": {
+                "PostToolUse": []
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    assert!(env.run_cli(&["setup", "agy-ide"]).status.success());
+    assert!(env.run_cli(&["setup", "agy-ide"]).status.success());
+
+    let hooks = read_json(&env.agy_hooks_path());
+    assert!(hooks.get("existing-lint").is_some());
+    let stop_cmd = hooks["agentpacer"]["Stop"][0]["command"]
+        .as_str()
+        .expect("agentpacer Stop command");
+    assert!(stop_cmd.ends_with(" notify agy"), "unexpected: {stop_cmd}");
+
+    #[cfg(windows)]
+    let mut shell = {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/c", stop_cmd]);
+        cmd
+    };
+    #[cfg(not(windows))]
+    let mut shell = {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", stop_cmd]);
+        cmd
+    };
+
+    let hook_out = run_shell_with_stdin(&mut shell, &env, b"{\"hookEventName\":\"Stop\"}");
+    assert!(
+        hook_out.status.success(),
+        "notify agy failed: {}",
+        String::from_utf8_lossy(&hook_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&hook_out.stdout).trim(), "{}");
+
+    assert!(
+        env.run_cli(&["setup", "agy-ide", "--uninstall"])
+            .status
+            .success()
+    );
+    let after = read_json(&env.agy_hooks_path());
+    assert!(after.get("existing-lint").is_some());
+    assert!(after.get("agentpacer").is_none());
+}
+
+#[test]
+fn setup_claude_ide_merges_stop_hooks_and_uninstalls_cleanly() {
+    let env = IsolatedEnv::new();
+    fs::create_dir_all(env.claude_settings_path().parent().unwrap()).unwrap();
+    fs::write(
+        env.claude_settings_path(),
+        serde_json::to_string_pretty(&json!({
+            "hooks": {
+                "Stop": [
+                    {
+                        "hooks": [{ "type": "command", "command": "echo existing-stop" }]
+                    }
+                ]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    assert!(env.run_cli(&["setup", "claude-ide"]).status.success());
+    assert!(env.run_cli(&["setup", "claude-ide"]).status.success());
+
+    let settings = read_json(&env.claude_settings_path());
+    let stop_arr = settings["hooks"]["Stop"].as_array().unwrap();
+    assert_eq!(
+        stop_arr.len(),
+        2,
+        "install must be idempotent: {stop_arr:?}"
+    );
+    let stop_cmd = stop_arr[1]["hooks"][0]["command"].as_str().unwrap();
+    assert!(
+        stop_cmd.ends_with(" notify claude"),
+        "unexpected: {stop_cmd}"
+    );
+
+    assert!(
+        env.run_cli(&["setup", "claude-ide", "--uninstall"])
+            .status
+            .success()
+    );
+    let after = read_json(&env.claude_settings_path());
+    let stop_after = after["hooks"]["Stop"].as_array().unwrap();
+    assert_eq!(stop_after.len(), 1);
+    assert_eq!(
+        stop_after[0]["hooks"][0]["command"].as_str(),
+        Some("echo existing-stop")
     );
 }

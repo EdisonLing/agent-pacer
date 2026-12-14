@@ -310,6 +310,48 @@ pub async fn refresh_codex_rpc(timeout: Duration) -> Result<ProviderSnapshot, Co
     result
 }
 
+/// Resolve the bundled native `codex.exe` adjacent to an npm `.cmd`/`.bat` shim so we can spawn
+/// it directly with `CREATE_NO_WINDOW` and avoid `codex.js` launching a visible child console.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn resolve_windows_native_codex_exe_for_arch(bin: &Path, arch: &str) -> Option<PathBuf> {
+    let (pkg, triple) = match arch {
+        "x86_64" => ("codex-win32-x64", "x86_64-pc-windows-msvc"),
+        "aarch64" => ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
+        _ => return None,
+    };
+    let bin_dir = bin.parent()?;
+    let candidates = [
+        bin_dir
+            .join("node_modules")
+            .join("@openai")
+            .join("codex")
+            .join("node_modules")
+            .join("@openai")
+            .join(pkg)
+            .join("vendor")
+            .join(triple)
+            .join("bin")
+            .join("codex.exe"),
+        bin_dir
+            .join("node_modules")
+            .join("@openai")
+            .join(pkg)
+            .join("vendor")
+            .join(triple)
+            .join("bin")
+            .join("codex.exe"),
+        bin_dir
+            .join("node_modules")
+            .join("@openai")
+            .join("codex")
+            .join("vendor")
+            .join(triple)
+            .join("bin")
+            .join("codex.exe"),
+    ];
+    candidates.into_iter().find(|p| p.is_file())
+}
+
 fn build_codex_app_server_command(bin: &Path) -> tokio::process::Command {
     #[cfg(windows)]
     {
@@ -318,6 +360,13 @@ fn build_codex_app_server_command(bin: &Path) -> tokio::process::Command {
             .and_then(|s| s.to_str())
             .map(str::to_ascii_lowercase);
         if matches!(ext.as_deref(), Some("cmd" | "bat")) {
+            if let Some(native_exe) =
+                resolve_windows_native_codex_exe_for_arch(bin, std::env::consts::ARCH)
+            {
+                let mut cmd = tokio::process::Command::new(native_exe);
+                cmd.args(["app-server", "--stdio"]);
+                return cmd;
+            }
             let mut cmd = tokio::process::Command::new("cmd");
             cmd.args(["/C", &bin.to_string_lossy(), "app-server", "--stdio"]);
             return cmd;
@@ -526,5 +575,57 @@ mod tests {
         assert_eq!(snap.windows[0].used_pct, 32.0);
         assert_eq!(snap.windows[1].name, "7d");
         assert_eq!(snap.windows[1].used_pct, 19.0);
+    }
+
+    #[test]
+    fn resolves_native_codex_exe_from_nested_npm_layout() {
+        let dir = tempdir().unwrap();
+        let shim = dir.path().join("codex.cmd");
+        fs::write(&shim, "@echo off\n").unwrap();
+
+        let native = dir
+            .path()
+            .join("node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe");
+        fs::create_dir_all(native.parent().unwrap()).unwrap();
+        fs::write(&native, b"").unwrap();
+
+        assert_eq!(
+            resolve_windows_native_codex_exe_for_arch(&shim, "x86_64"),
+            Some(native)
+        );
+    }
+
+    #[test]
+    fn resolves_native_codex_exe_from_hoisted_npm_layout() {
+        let dir = tempdir().unwrap();
+        let shim = dir.path().join("codex.cmd");
+        fs::write(&shim, "@echo off\n").unwrap();
+
+        let native = dir.path().join(
+            "node_modules/@openai/codex-win32-arm64/vendor/aarch64-pc-windows-msvc/bin/codex.exe",
+        );
+        fs::create_dir_all(native.parent().unwrap()).unwrap();
+        fs::write(&native, b"").unwrap();
+
+        assert_eq!(
+            resolve_windows_native_codex_exe_for_arch(&shim, "aarch64"),
+            Some(native)
+        );
+    }
+
+    #[test]
+    fn returns_none_when_native_codex_exe_is_missing() {
+        let dir = tempdir().unwrap();
+        let shim = dir.path().join("codex.cmd");
+        fs::write(&shim, "@echo off\n").unwrap();
+
+        assert_eq!(
+            resolve_windows_native_codex_exe_for_arch(&shim, "x86_64"),
+            None
+        );
+        assert_eq!(
+            resolve_windows_native_codex_exe_for_arch(&shim, "unknown"),
+            None
+        );
     }
 }

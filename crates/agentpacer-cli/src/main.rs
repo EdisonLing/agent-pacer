@@ -42,7 +42,9 @@ pub enum IngestProviderArg {
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum SetupTarget {
     Claude,
+    ClaudeIde,
     Agy,
+    AgyIde,
     Codex,
     Autostart,
 }
@@ -60,6 +62,11 @@ enum Commands {
     },
     /// Read statusLine hook JSON from stdin and update state.json atomically.
     Ingest {
+        #[arg(value_enum)]
+        provider: IngestProviderArg,
+    },
+    /// Handle an IDE/CLI Stop hook cleanly and nudge the local service asynchronously when due.
+    Notify {
         #[arg(value_enum)]
         provider: IngestProviderArg,
     },
@@ -101,6 +108,10 @@ fn main() {
     let exit_code = match cli.command {
         Commands::Ingest { provider } => {
             commands::ingest::run(provider);
+            0
+        }
+        Commands::Notify { provider } => {
+            commands::notify::run(provider);
             0
         }
         Commands::Status {

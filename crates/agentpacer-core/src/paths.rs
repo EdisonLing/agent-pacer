@@ -138,6 +138,10 @@ pub fn agy_settings_path() -> Option<PathBuf> {
     })
 }
 
+pub fn agy_hooks_path() -> Option<PathBuf> {
+    home_dir().map(|h| h.join(".gemini").join("config").join("hooks.json"))
+}
+
 /// Redact the current user's home directory prefix (slash-insensitive, and case-insensitive on
 /// Windows) with `~` so diagnostic output can be shared safely in public issues.
 pub fn redact_home_path(raw: &str) -> String {

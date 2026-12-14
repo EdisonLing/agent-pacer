@@ -254,3 +254,53 @@ async fn sse_events_stream_delivers_live_usage_updates() {
 
     let _ = shutdown.send(());
 }
+
+#[tokio::test]
+async fn async_refresh_returns_202_and_triggers_background_update() {
+    let (port, calls, shutdown, _dir) = spawn_test_server(vec![]).await;
+
+    let mut sse_stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let sse_req = format!("GET /v1/events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    sse_stream.write_all(sse_req.as_bytes()).await.unwrap();
+
+    let mut reader = BufReader::new(sse_stream);
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        if line == "\r\n" || line.is_empty() {
+            break;
+        }
+    }
+
+    let payload = r#"{"providers":["agy"]}"#;
+    let (code, _, body) = send_raw_http(
+        port,
+        &format!(
+            "POST /v1/refresh?async=true HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        ),
+    )
+    .await;
+    assert_eq!(code, 202);
+    assert!(body.contains("\"accepted\""));
+
+    let mut collected = String::new();
+    let read_res = tokio::time::timeout(Duration::from_secs(3), async {
+        for _ in 0..10 {
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            collected.push_str(&line);
+            if collected.contains("event: usage") && collected.contains("\"agy\"") {
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(
+        read_res.is_ok(),
+        "timed out waiting for async refresh SSE event"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let _ = shutdown.send(());
+}

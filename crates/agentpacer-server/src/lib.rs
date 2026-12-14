@@ -313,6 +313,8 @@ async fn handle_usage(State(state): State<AppState>, Query(query): Query<UsageQu
 struct RefreshQuery {
     #[serde(default)]
     force: bool,
+    #[serde(rename = "async", default)]
+    async_mode: bool,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -339,6 +341,22 @@ async fn handle_refresh(
             }
         }
     };
+
+    if query.async_mode && !query.force {
+        let providers = parsed_body.providers;
+        tokio::spawn(async move {
+            if let Ok((_, updated)) = state.refresh.refresh(providers, RefreshMode::Auto).await
+                && !updated.is_empty()
+            {
+                state.broadcast_current();
+            }
+        });
+        return (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({ "status": "accepted" })),
+        )
+            .into_response();
+    }
 
     let mode = if query.force {
         RefreshMode::Force

@@ -3,18 +3,20 @@ use std::path::Path;
 
 use agentpacer_core::config::AppConfig;
 use agentpacer_core::paths::{
-    agy_settings_path, app_config_dir, claude_settings_path, codex_sessions_dir, config_file_path,
-    redact_home_path,
+    agy_hooks_path, agy_settings_path, app_config_dir, claude_settings_path, codex_sessions_dir,
+    config_file_path, redact_home_path,
 };
 use serde_json::{Value, json};
 
 use crate::SetupTarget;
 
-/// Non-destructively configure `statusLine` wrapper hooks or login autostart.
+/// Non-destructively configure `statusLine` wrapper hooks, IDE `Stop` hooks, or login autostart.
 pub fn run(target: SetupTarget, dry_run: bool, uninstall: bool) -> i32 {
     let res = match target {
         SetupTarget::Claude => setup_claude(dry_run, uninstall),
+        SetupTarget::ClaudeIde => setup_claude_ide(dry_run, uninstall),
         SetupTarget::Agy => setup_agy(dry_run, uninstall),
+        SetupTarget::AgyIde => setup_agy_ide(dry_run, uninstall),
         SetupTarget::Codex => setup_codex(),
         SetupTarget::Autostart => setup_autostart(dry_run, uninstall),
     };
@@ -28,14 +30,19 @@ pub fn run(target: SetupTarget, dry_run: bool, uninstall: bool) -> i32 {
     }
 }
 
-fn self_ingest_command(subprovider: &str, posix_slashes: bool) -> String {
+fn self_subcommand(subcommand: &str, subprovider: &str, posix_slashes: bool) -> String {
     let exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| "agentpacer".to_string());
-    format_ingest_command(&exe, subprovider, posix_slashes)
+    format_subcommand(&exe, subcommand, subprovider, posix_slashes)
 }
 
-fn format_ingest_command(exe: &str, subprovider: &str, posix_slashes: bool) -> String {
+fn format_subcommand(
+    exe: &str,
+    subcommand: &str,
+    subprovider: &str,
+    posix_slashes: bool,
+) -> String {
     let formatted = if posix_slashes {
         exe.replace('\\', "/")
     } else {
@@ -49,9 +56,9 @@ fn format_ingest_command(exe: &str, subprovider: &str, posix_slashes: bool) -> S
             )
     });
     if needs_quotes {
-        format!("\"{formatted}\" ingest {subprovider}")
+        format!("\"{formatted}\" {subcommand} {subprovider}")
     } else {
-        format!("{formatted} ingest {subprovider}")
+        format!("{formatted} {subcommand} {subprovider}")
     }
 }
 
@@ -110,7 +117,7 @@ fn setup_claude(dry_run: bool, uninstall: bool) -> Result<(), String> {
         return Ok(());
     }
 
-    let ingest_cmd = self_ingest_command("claude", cfg!(windows));
+    let ingest_cmd = self_subcommand("ingest", "claude", cfg!(windows));
     if let Some(existing_cmd) = settings
         .get("statusLine")
         .and_then(|v| v.get("command"))
@@ -183,7 +190,7 @@ fn setup_agy(dry_run: bool, uninstall: bool) -> Result<(), String> {
         return Ok(());
     }
 
-    let ingest_cmd = self_ingest_command("agy", false);
+    let ingest_cmd = self_subcommand("ingest", "agy", false);
     if let Some(existing_cmd) = settings
         .get("statusLine")
         .and_then(|v| v.get("command"))
@@ -216,6 +223,146 @@ fn setup_agy(dry_run: bool, uninstall: bool) -> Result<(), String> {
     write_json_object(&settings_path, &settings)?;
     println!(
         "Configured Antigravity statusLine in {} (stack_with_default: true)",
+        redact_home_path(&settings_path.to_string_lossy())
+    );
+    Ok(())
+}
+
+fn setup_agy_ide(dry_run: bool, uninstall: bool) -> Result<(), String> {
+    let hooks_path =
+        agy_hooks_path().ok_or_else(|| "unable to resolve home directory".to_string())?;
+    let mut hooks = read_json_object(&hooks_path)?;
+
+    if uninstall {
+        hooks.remove("agentpacer");
+        if dry_run {
+            println!(
+                "[dry-run] Would remove AgentPacer Stop hook from {}",
+                redact_home_path(&hooks_path.to_string_lossy())
+            );
+            return Ok(());
+        }
+        write_json_object(&hooks_path, &hooks)?;
+        println!(
+            "Removed AgentPacer Stop hook from {}",
+            redact_home_path(&hooks_path.to_string_lossy())
+        );
+        return Ok(());
+    }
+
+    let notify_cmd = self_subcommand("notify", "agy", false);
+    hooks.insert(
+        "agentpacer".to_string(),
+        json!({
+            "Stop": [
+                {
+                    "type": "command",
+                    "command": notify_cmd,
+                    "timeout": 5
+                }
+            ]
+        }),
+    );
+
+    if dry_run {
+        println!(
+            "[dry-run] Would add Antigravity IDE/2.0/CLI Stop hook in {}",
+            redact_home_path(&hooks_path.to_string_lossy())
+        );
+        return Ok(());
+    }
+
+    write_json_object(&hooks_path, &hooks)?;
+    println!(
+        "Configured Antigravity Stop hook in {}",
+        redact_home_path(&hooks_path.to_string_lossy())
+    );
+    Ok(())
+}
+
+fn claude_entry_is_agentpacer(entry: &Value) -> bool {
+    entry
+        .get("hooks")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| {
+            arr.iter().any(|item| {
+                item.get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(|cmd| cmd.contains("notify claude"))
+            })
+        })
+}
+
+fn setup_claude_ide(dry_run: bool, uninstall: bool) -> Result<(), String> {
+    let settings_path =
+        claude_settings_path().ok_or_else(|| "unable to resolve home directory".to_string())?;
+    let mut settings = read_json_object(&settings_path)?;
+
+    let mut hooks_map = match settings.get("hooks") {
+        Some(Value::Object(map)) => map.clone(),
+        Some(_) => return Err("Claude settings.hooks is not a JSON object".to_string()),
+        None => serde_json::Map::new(),
+    };
+
+    let mut stop_entries = match hooks_map.get("Stop") {
+        Some(Value::Array(arr)) => arr.clone(),
+        Some(_) => return Err("Claude settings.hooks.Stop is not a JSON array".to_string()),
+        None => Vec::new(),
+    };
+
+    stop_entries.retain(|entry| !claude_entry_is_agentpacer(entry));
+
+    if uninstall {
+        if stop_entries.is_empty() {
+            hooks_map.remove("Stop");
+        } else {
+            hooks_map.insert("Stop".to_string(), Value::Array(stop_entries));
+        }
+        if hooks_map.is_empty() {
+            settings.remove("hooks");
+        } else {
+            settings.insert("hooks".to_string(), Value::Object(hooks_map));
+        }
+
+        if dry_run {
+            println!(
+                "[dry-run] Would remove AgentPacer Claude Stop hook from {}",
+                redact_home_path(&settings_path.to_string_lossy())
+            );
+            return Ok(());
+        }
+        write_json_object(&settings_path, &settings)?;
+        println!(
+            "Removed AgentPacer Claude Stop hook from {}",
+            redact_home_path(&settings_path.to_string_lossy())
+        );
+        return Ok(());
+    }
+
+    let notify_cmd = self_subcommand("notify", "claude", cfg!(windows));
+    stop_entries.push(json!({
+        "hooks": [
+            {
+                "type": "command",
+                "command": notify_cmd,
+                "timeout": 5
+            }
+        ]
+    }));
+    hooks_map.insert("Stop".to_string(), Value::Array(stop_entries));
+    settings.insert("hooks".to_string(), Value::Object(hooks_map));
+
+    if dry_run {
+        println!(
+            "[dry-run] Would configure Claude IDE/CLI Stop hook in {}",
+            redact_home_path(&settings_path.to_string_lossy())
+        );
+        return Ok(());
+    }
+
+    write_json_object(&settings_path, &settings)?;
+    println!(
+        "Configured Claude Stop hook in {}",
         redact_home_path(&settings_path.to_string_lossy())
     );
     Ok(())
@@ -299,29 +446,45 @@ fn setup_autostart(dry_run: bool, uninstall: bool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::format_ingest_command;
+    use super::format_subcommand;
 
     #[test]
     fn omits_quotes_when_path_has_no_spaces_or_shell_metacharacters() {
         assert_eq!(
-            format_ingest_command(r"C:\tools\agentpacer\agentpacer.exe", "agy", false),
+            format_subcommand(
+                r"C:\tools\agentpacer\agentpacer.exe",
+                "ingest",
+                "agy",
+                false
+            ),
             r"C:\tools\agentpacer\agentpacer.exe ingest agy"
         );
         assert_eq!(
-            format_ingest_command(r"C:\tools\agentpacer\agentpacer.exe", "claude", true),
-            "C:/tools/agentpacer/agentpacer.exe ingest claude"
+            format_subcommand(
+                r"C:\tools\agentpacer\agentpacer.exe",
+                "notify",
+                "claude",
+                true
+            ),
+            "C:/tools/agentpacer/agentpacer.exe notify claude"
         );
     }
 
     #[test]
     fn quotes_path_when_spaces_are_present() {
         assert_eq!(
-            format_ingest_command(r"C:\Program Files\AgentPacer\agentpacer.exe", "agy", false),
+            format_subcommand(
+                r"C:\Program Files\AgentPacer\agentpacer.exe",
+                "ingest",
+                "agy",
+                false
+            ),
             r#""C:\Program Files\AgentPacer\agentpacer.exe" ingest agy"#
         );
         assert_eq!(
-            format_ingest_command(
+            format_subcommand(
                 r"C:\Program Files\AgentPacer\agentpacer.exe",
+                "ingest",
                 "claude",
                 true
             ),
@@ -332,15 +495,15 @@ mod tests {
     #[test]
     fn quotes_path_when_shell_metacharacters_are_present() {
         assert_eq!(
-            format_ingest_command(r"C:\tools\dev(x64)\agentpacer.exe", "agy", false),
-            r#""C:\tools\dev(x64)\agentpacer.exe" ingest agy"#
+            format_subcommand(r"C:\tools\dev(x64)\agentpacer.exe", "notify", "agy", false),
+            r#""C:\tools\dev(x64)\agentpacer.exe" notify agy"#
         );
         assert_eq!(
-            format_ingest_command(r"C:\tools\a&b\agentpacer.exe", "agy", false),
+            format_subcommand(r"C:\tools\a&b\agentpacer.exe", "ingest", "agy", false),
             r#""C:\tools\a&b\agentpacer.exe" ingest agy"#
         );
         assert_eq!(
-            format_ingest_command(r"C:\tools\%TEMP%\agentpacer.exe", "agy", false),
+            format_subcommand(r"C:\tools\%TEMP%\agentpacer.exe", "ingest", "agy", false),
             r#""C:\tools\%TEMP%\agentpacer.exe" ingest agy"#
         );
     }

@@ -42,10 +42,11 @@ Developers using multiple subscription-based AI coding agents hit rolling sessio
 ## 3. System Architecture (3-Layer Design)
 
 ```text
-  Passive Sources (Instant, Zero Extra Calls)
+  Passive Sources & Turn Triggers (Instant, Zero Extra Calls)
   ├── claude statusLine hook ──▶ `agentpacer ingest claude` ──┐
   ├── agy statusLine hook    ──▶ `agentpacer ingest agy`    ──┼──▶ [Atomic State Store]
-  └── ~/.codex/sessions/     ──▶ file watcher / tail scan   ──┘      (state.json)
+  ├── ~/.codex/sessions/     ──▶ file watcher / tail scan   ──┘      (state.json)
+  └── IDE/2.0 Stop hooks     ──▶ `agentpacer notify <id>` ──▶ `POST /v1/refresh?async=true`
                                                                            ▲
   Zero-Token Active Refresh (Window Open / Manual / On-Demand API)         │
   ├── Claude Code (`claude` `/usage` via ConPTY) ──────────────────────────┤
@@ -73,14 +74,14 @@ Each provider implements a unified adapter supporting passive telemetry and boun
 
 | Provider | Passive Source | Zero-Token Active Refresh | Notes |
 | :--- | :--- | :--- | :--- |
-| **Claude Code (`claude`)** | `statusLine` hook (`ingest claude`) | Hidden ConPTY `/usage` probe | Non-destructive passthrough preserves existing user `statusLine` commands. |
-| **Codex CLI (`codex`)** | `notify` watcher + newest `rollout-*.jsonl` tail scan | `codex app-server --stdio` JSON-RPC (`account/rateLimits/read`) | Strips account/credit fields immediately at parse time. |
-| **Antigravity (`agy`)** | `statusLine` hook (`ingest agy`, `stack_with_default: true`) | `agy usage --json` | Normalizes model pools (`"gemini"`, `"claude_gpt"`) and merges partial hook updates by bucket. |
+| **Claude Code (`claude`)** | `statusLine` hook (`ingest claude`) + optional IDE `Stop` hook (`notify claude`) | Hidden ConPTY `/usage` probe | Non-destructive passthrough preserves user `statusLine`; IDE `Stop` skips if updated within 60s. |
+| **Codex CLI (`codex`)** | `notify` watcher + newest `rollout-*.jsonl` tail scan | `codex app-server --stdio` JSON-RPC (`account/rateLimits/read`) | Resolves native `codex.exe` directly on Windows (`CREATE_NO_WINDOW`) to prevent console flashes; strips account/credit fields. |
+| **Antigravity (`agy`)** | `statusLine` hook (`ingest agy`, `stack_with_default: true`) + global `hooks.json` `Stop` hook (`notify agy`) | `agy usage --json` | Supports Antigravity IDE / 2.0 / CLI live turn updates; normalizes model pools (`"gemini"`, `"claude_gpt"`). |
 
 ### 3.3 Interfaces & Desktop UX
 
-- **Pure-Rust CLI (`agentpacer`):** Fast single-binary entrypoint (`status`, `ingest`, `refresh`, `serve`, `setup`, `doctor`) keeping `statusLine` hook execution around `5–15 ms` without WebView startup overhead.
-- **Loopback HTTP & SSE API (`127.0.0.1:47821`):** Compact 4-endpoint `/v1` surface (`/v1/health`, `/v1/usage`, `/v1/refresh`, `/v1/events`) documented in [README.md](../README.md).
+- **Pure-Rust CLI (`agentpacer`):** Fast single-binary entrypoint (`status`, `ingest`, `notify`, `refresh`, `serve`, `setup`, `doctor`) keeping hook execution around `5–15 ms` without WebView startup overhead.
+- **Loopback HTTP & SSE API (`127.0.0.1:47821`):** Compact 4-endpoint `/v1` surface (`/v1/health`, `/v1/usage`, `/v1/refresh` with `?force=true` / `?async=true`, `/v1/events`) documented in [README.md](../README.md).
 - **Standalone Tray & Click-Through Overlay App (`agentpacer-tray`):** Built on Tauri 2 with Windows GUI subsystem (`windows_subsystem = "windows"`, zero console window):
   - **Tray & Standalone Window:** Tray tooltip summarizes lowest `% remaining` and countdown until reset; clicking opens a frameless custom-topbar window (`440×580` default, orientation-aware minimums with zero scrollbars, 8-way resize handles, close-to-tray `×`, dynamic vertical/horizontal card layout).
   - **Pixel-Locked Translucent Overlay:** Hides chrome in place via `visibility: hidden` so content stays anchored at the exact same screen coordinates while enabling always-on-top cursor passthrough. Supports `Dim: Away` (fade unless hovered) and `Dim: Screen` (`overlay_fade_on_monitor` in `config.toml` — solid when cursor is on another display, fades when cursor enters the overlay's monitor).
