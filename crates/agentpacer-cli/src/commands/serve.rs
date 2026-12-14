@@ -26,9 +26,11 @@ pub fn run(port: u16, no_tray: bool) -> i32 {
         }
     }
 
-    let cfg = AppConfig::load_from(&config_file_path(&app_config_dir())).unwrap_or_default();
+    let cfg_path = config_file_path(&app_config_dir());
+    let cfg = AppConfig::load_from(&cfg_path).unwrap_or_default();
     let mut srv_cfg = ServerConfig::from(&cfg);
     srv_cfg.port = port;
+    srv_cfg.config_path = Some(cfg_path);
 
     let store = StateStore::new(app_data_dir());
 

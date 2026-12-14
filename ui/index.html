@@ -60,6 +60,7 @@
 
       <footer class="footer">
         <span id="generated-at">Zero-token local monitor</span>
+        <span id="global-pacing" class="global-pacing hidden"></span>
         <div id="setup-nudge" class="setup-nudge hidden">
           <button
             id="setup-nudge-enable"
@@ -101,6 +102,57 @@
         </div>
 
         <div id="settings-msg" class="settings-msg hidden"></div>
+
+        <section class="settings-section">
+          <div class="settings-section-head">
+            <h3>Enabled Vendors</h3>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">Claude Code</span>
+              <span class="setting-desc">Include Claude in cards, refreshes, and pacing</span>
+            </div>
+            <button
+              class="switch-btn on"
+              type="button"
+              data-provider-toggle="claude"
+              aria-pressed="true"
+            >
+              On
+            </button>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">Codex CLI</span>
+              <span class="setting-desc">Include Codex in cards, refreshes, and pacing</span>
+            </div>
+            <button
+              class="switch-btn on"
+              type="button"
+              data-provider-toggle="codex"
+              aria-pressed="true"
+            >
+              On
+            </button>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">Antigravity</span>
+              <span class="setting-desc">Include Antigravity in cards, refreshes, and pacing</span>
+            </div>
+            <button
+              class="switch-btn on"
+              type="button"
+              data-provider-toggle="agy"
+              aria-pressed="true"
+            >
+              On
+            </button>
+          </div>
+        </section>
 
         <section class="settings-section">
           <div class="settings-section-head">
@@ -241,6 +293,16 @@
             </div>
             <button id="setting-auto-refresh" class="switch-btn on" type="button" aria-pressed="true">
               On
+            </button>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <span class="setting-title">Visual Effects</span>
+              <span class="setting-desc">Glow highlights the recommended vendor</span>
+            </div>
+            <button id="setting-effects" class="switch-btn off" type="button" aria-pressed="false">
+              Low
             </button>
           </div>
         </section>

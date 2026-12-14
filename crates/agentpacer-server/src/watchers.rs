@@ -5,19 +5,18 @@ use std::time::Duration;
 
 use agentpacer_core::paths::codex_sessions_dir;
 use agentpacer_core::providers::codex::read_latest_codex_rollout;
-use agentpacer_core::schema::UsageReport;
+use agentpacer_core::schema::ProviderId;
 use agentpacer_core::store::StateStore;
 use chrono::Utc;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::mpsc;
+
+use crate::AppState;
 
 /// Spawn background filesystem watchers for `state.json` and `~/.codex/sessions/`.
 ///
 /// Returns the watcher handle (must remain alive for watching to continue) and abortable task.
-pub fn spawn_watchers(
-    store: StateStore,
-    events_tx: broadcast::Sender<UsageReport>,
-) -> Option<WatcherGuard> {
+pub fn spawn_watchers(store: StateStore, state: AppState) -> Option<WatcherGuard> {
     let (tx, mut rx) = mpsc::channel::<WatchKind>(32);
 
     let state_tx = tx.clone();
@@ -67,7 +66,12 @@ pub fn spawn_watchers(
                 }
             }
 
-            if saw_codex && let Some(ref dir) = codex_dir {
+            let (enabled, weights) = state.active_enabled_and_weights();
+
+            if saw_codex
+                && enabled.contains(&ProviderId::Codex)
+                && let Some(ref dir) = codex_dir
+            {
                 let dir_clone = dir.clone();
                 if let Ok(Ok(Some(snap))) =
                     tokio::task::spawn_blocking(move || read_latest_codex_rollout(&dir_clone)).await
@@ -79,9 +83,10 @@ pub fn spawn_watchers(
                 }
             }
 
-            if saw_state && let Ok(state) = store.load() {
-                let report = state.to_usage_report(Utc::now(), None);
-                let _ = events_tx.send(report);
+            if saw_state && let Ok(stored) = store.load() {
+                let report =
+                    stored.to_usage_report_with_options(Utc::now(), None, &enabled, &weights);
+                let _ = state.events_tx.send(report);
             }
         }
     });

@@ -46,6 +46,18 @@ async fn spawn_test_server(
     oneshot::Sender<()>,
     tempfile::TempDir,
 ) {
+    spawn_test_server_with_enabled(allowed_origins, None).await
+}
+
+async fn spawn_test_server_with_enabled(
+    allowed_origins: Vec<String>,
+    enabled_providers: Option<Vec<ProviderId>>,
+) -> (
+    u16,
+    Arc<AtomicUsize>,
+    oneshot::Sender<()>,
+    tempfile::TempDir,
+) {
     let dir = tempdir().unwrap();
     let store = StateStore::new(dir.path().to_path_buf());
     let calls = Arc::new(AtomicUsize::new(0));
@@ -64,6 +76,9 @@ async fn spawn_test_server(
         cooldown_seconds: 30,
         hard_floor_seconds: 10,
         allowed_origins,
+        enabled_providers: enabled_providers
+            .unwrap_or_else(|| vec![ProviderId::Claude, ProviderId::Codex, ProviderId::Agy]),
+        ..ServerConfig::default()
     };
 
     let (tx, rx) = oneshot::channel::<()>();
@@ -301,6 +316,101 @@ async fn async_refresh_returns_202_and_triggers_background_update() {
         "timed out waiting for async refresh SSE event"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let _ = shutdown.send(());
+}
+
+#[tokio::test]
+async fn recommend_endpoint_and_enabled_providers_filter_work() {
+    let (port, _calls, shutdown, dir) =
+        spawn_test_server_with_enabled(vec![], Some(vec![ProviderId::Claude, ProviderId::Agy]))
+            .await;
+
+    let store = StateStore::new(dir.path().to_path_buf());
+    let now = Utc::now();
+    store
+        .merge_snapshot(ProviderSnapshot {
+            provider: ProviderId::Claude,
+            source: TelemetrySource::Statusline,
+            observed_at: now,
+            merge_mode: MergeMode::ReplaceWindows,
+            windows: vec![
+                StoredWindow {
+                    name: "5h".to_string(),
+                    model_group: None,
+                    window_minutes: Some(300),
+                    used_pct: 20.0,
+                    resets_at: Some(now + chrono::Duration::hours(3)),
+                },
+                StoredWindow {
+                    name: "7d".to_string(),
+                    model_group: None,
+                    window_minutes: Some(10_080),
+                    used_pct: 30.0,
+                    resets_at: Some(now + chrono::Duration::days(2)),
+                },
+            ],
+        })
+        .unwrap();
+    store
+        .merge_snapshot(ProviderSnapshot {
+            provider: ProviderId::Agy,
+            source: TelemetrySource::CliJson,
+            observed_at: now,
+            merge_mode: MergeMode::ReplaceWindows,
+            windows: vec![
+                StoredWindow {
+                    name: "5h".to_string(),
+                    model_group: Some("gemini".to_string()),
+                    window_minutes: Some(300),
+                    used_pct: 85.0,
+                    resets_at: Some(now + chrono::Duration::hours(2)),
+                },
+                StoredWindow {
+                    name: "7d".to_string(),
+                    model_group: Some("gemini".to_string()),
+                    window_minutes: Some(10_080),
+                    used_pct: 10.0,
+                    resets_at: Some(now + chrono::Duration::days(2)),
+                },
+            ],
+        })
+        .unwrap();
+
+    // Health reports only enabled providers.
+    let (code, _, body) = send_raw_http(
+        port,
+        &format!("GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+    )
+    .await;
+    assert_eq!(code, 200);
+    let health: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(health["providers"], serde_json::json!(["claude", "agy"]));
+
+    // Usage includes global_pacing and omits disabled codex.
+    let (code, _, body) = send_raw_http(
+        port,
+        &format!(
+            "GET /v1/usage?cached=true HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert_eq!(code, 200);
+    let usage: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(usage["providers"].as_array().unwrap().len(), 2);
+    assert!(usage["global_pacing"]["providers_counted"].as_u64() == Some(2));
+
+    // /v1/recommend?min_5h_pct=20 picks claude cleanly (agy 5h is 15% < 20%).
+    let (code, _, body) = send_raw_http(
+        port,
+        &format!(
+            "GET /v1/recommend?cached=true&min_5h_pct=20 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert_eq!(code, 200);
+    let rec: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(rec["recommended"], "claude");
 
     let _ = shutdown.send(());
 }

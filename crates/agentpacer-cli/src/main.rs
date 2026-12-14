@@ -60,6 +60,23 @@ enum Commands {
         #[arg(long)]
         refresh: bool,
     },
+    /// Recommend which enabled provider to use next based on weekly pacing and runway.
+    Recommend {
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        live: bool,
+        #[arg(long = "provider", value_enum)]
+        providers: Vec<ProviderArg>,
+        #[arg(long)]
+        min_5h_pct: Option<f64>,
+        #[arg(long)]
+        min_7d_pct: Option<f64>,
+        #[arg(long)]
+        min_weekly_pace_ratio: Option<f64>,
+        #[arg(long)]
+        max_stale_seconds: Option<i64>,
+    },
     /// Read statusLine hook JSON from stdin and update state.json atomically.
     Ingest {
         #[arg(value_enum)]
@@ -119,6 +136,23 @@ fn main() {
             provider,
             refresh,
         } => commands::status::run(json, provider.map(Into::into), refresh),
+        Commands::Recommend {
+            json,
+            live,
+            providers,
+            min_5h_pct,
+            min_7d_pct,
+            min_weekly_pace_ratio,
+            max_stale_seconds,
+        } => commands::recommend::run(commands::recommend::RecommendArgs {
+            json,
+            live,
+            providers: providers.into_iter().map(Into::into).collect(),
+            min_5h_pct,
+            min_7d_pct,
+            min_weekly_pace_ratio,
+            max_stale_seconds,
+        }),
         Commands::Setup {
             target,
             dry_run,

@@ -138,6 +138,44 @@ fn enable_all_detected_hooks() -> Result<SetupStatus, String> {
     core_enable_all_detected_hooks(&cli_exe)
 }
 
+#[tauri::command]
+fn get_enabled_providers() -> Vec<ProviderId> {
+    let cfg = AppConfig::load_from(&config_file_path(&app_config_dir())).unwrap_or_default();
+    cfg.effective_enabled_providers()
+}
+
+#[tauri::command]
+fn set_provider_enabled(
+    app: tauri::AppHandle,
+    provider: String,
+    enabled: bool,
+) -> Result<Vec<ProviderId>, String> {
+    let target = ProviderId::from_str_id(&provider)
+        .ok_or_else(|| format!("unknown provider: {provider}"))?;
+    let cfg_path = config_file_path(&app_config_dir());
+    let mut cfg = AppConfig::load_from(&cfg_path).map_err(|e| e.to_string())?;
+    let mut active = cfg.effective_enabled_providers();
+
+    if enabled {
+        if !active.contains(&target) {
+            active.push(target);
+        }
+    } else {
+        if active.len() <= 1 && active.contains(&target) {
+            return Err("At least one vendor must remain enabled.".to_string());
+        }
+        active.retain(|p| *p != target);
+    }
+
+    cfg.enabled_providers = active;
+    let normalized = cfg.effective_enabled_providers();
+    cfg.enabled_providers = normalized.clone();
+    cfg.save_to(&cfg_path).map_err(|e| e.to_string())?;
+
+    let _ = app.emit("enabled-providers-changed", &normalized);
+    Ok(normalized)
+}
+
 fn parse_port_arg(default_port: u16) -> u16 {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -152,10 +190,12 @@ fn parse_port_arg(default_port: u16) -> u16 {
 }
 
 fn main() {
-    let cfg = AppConfig::load_from(&config_file_path(&app_config_dir())).unwrap_or_default();
+    let cfg_path = config_file_path(&app_config_dir());
+    let cfg = AppConfig::load_from(&cfg_path).unwrap_or_default();
     let port = parse_port_arg(cfg.port);
     let mut srv_cfg = ServerConfig::from(&cfg);
     srv_cfg.port = port;
+    srv_cfg.config_path = Some(cfg_path);
 
     let store = StateStore::new(app_data_dir());
 
@@ -213,6 +253,8 @@ fn main() {
             get_setup_status,
             set_setup_target,
             enable_all_detected_hooks,
+            get_enabled_providers,
+            set_provider_enabled,
             hide_main_window,
             start_window_drag
         ])
@@ -247,9 +289,17 @@ fn main() {
 
             let icon = Image::from_bytes(include_bytes!("../icons/icon.png"))?;
 
+            let initial_enabled = cfg.effective_enabled_providers();
             let initial_tooltip = store
                 .load()
-                .map(|s| build_tray_tooltip(&s.to_usage_report(Utc::now(), None)))
+                .map(|s| {
+                    build_tray_tooltip(&s.to_usage_report_with_options(
+                        Utc::now(),
+                        None,
+                        &initial_enabled,
+                        &cfg.provider_weights,
+                    ))
+                })
                 .unwrap_or_else(|_| "AgentPacer".to_string());
 
             let _tray = TrayIconBuilder::with_id("main")
@@ -608,9 +658,18 @@ fn spawn_local_tooltip_and_alert_loop(app: tauri::AppHandle, store: StateStore, 
         let mut notified_thresholds: HashSet<String> = HashSet::new();
         let mut refreshed_resets: HashSet<String> = HashSet::new();
 
+        let cfg_path = config_file_path(&app_config_dir());
+
         // Seed already-passed resets on startup so stale past resets do not spam on boot.
         if let Ok(state) = store.load() {
-            let report = state.to_usage_report(Utc::now(), None);
+            let live_cfg = AppConfig::load_from(&cfg_path).unwrap_or_else(|_| cfg.clone());
+            let enabled = live_cfg.effective_enabled_providers();
+            let report = state.to_usage_report_with_options(
+                Utc::now(),
+                None,
+                &enabled,
+                &live_cfg.provider_weights,
+            );
             for p in &report.providers {
                 for w in &p.windows {
                     if w.reset_passed {
@@ -628,8 +687,11 @@ fn spawn_local_tooltip_and_alert_loop(app: tauri::AppHandle, store: StateStore, 
             let Ok(state) = store.load() else {
                 continue;
             };
+            let live_cfg = AppConfig::load_from(&cfg_path).unwrap_or_else(|_| cfg.clone());
+            let enabled = live_cfg.effective_enabled_providers();
             let now = Utc::now();
-            let report = state.to_usage_report(now, None);
+            let report =
+                state.to_usage_report_with_options(now, None, &enabled, &live_cfg.provider_weights);
 
             if let Some(tray) = app.tray_by_id("main") {
                 let tooltip = build_tray_tooltip(&report);
@@ -801,6 +863,8 @@ mod tests {
         let report = UsageReport {
             schema_version: SCHEMA_VERSION,
             generated_at: base,
+            global_pacing: None,
+            recommended: None,
             providers: vec![
                 ProviderReport {
                     provider: ProviderId::Claude,
@@ -819,6 +883,7 @@ mod tests {
                         resets_in_seconds: Some(0),
                         resets_in_human: Some("reset passed".to_string()),
                         reset_passed: true,
+                        pacing: None,
                     }],
                     error: None,
                 },
@@ -839,6 +904,7 @@ mod tests {
                         resets_in_seconds: Some(0),
                         resets_in_human: Some("reset passed".to_string()),
                         reset_passed: true,
+                        pacing: None,
                     }],
                     error: None,
                 },
@@ -901,6 +967,8 @@ mod tests {
         let report = UsageReport {
             schema_version: SCHEMA_VERSION,
             generated_at: now,
+            global_pacing: None,
+            recommended: None,
             providers: vec![ProviderReport {
                 provider: ProviderId::Agy,
                 status: ProviderStatus::Ok,
@@ -918,6 +986,7 @@ mod tests {
                     resets_in_seconds: Some(0),
                     resets_in_human: Some("reset passed".to_string()),
                     reset_passed: true,
+                    pacing: None,
                 }],
                 error: None,
             }],

@@ -1,6 +1,7 @@
 pub mod doctor;
 pub mod ingest;
 pub mod notify;
+pub mod recommend;
 pub mod refresh;
 pub mod serve;
 pub mod setup;

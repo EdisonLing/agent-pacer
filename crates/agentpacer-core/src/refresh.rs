@@ -1,6 +1,6 @@
 //! Refresh coordinator with single-flight deduplication, cooldowns, and hard safety floor.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -126,8 +126,21 @@ impl RefreshManager {
         providers: Option<Vec<ProviderId>>,
         mode: RefreshMode,
     ) -> Result<(UsageReport, Vec<ProviderId>), CoreError> {
+        self.refresh_with_options(providers, mode, &ALL_PROVIDERS, &BTreeMap::new())
+            .await
+    }
+
+    /// Refresh requested (or active `enabled_providers`) concurrently and build a filtered [`UsageReport`].
+    pub async fn refresh_with_options(
+        &self,
+        providers: Option<Vec<ProviderId>>,
+        mode: RefreshMode,
+        enabled_providers: &[ProviderId],
+        weights: &BTreeMap<ProviderId, f64>,
+    ) -> Result<(UsageReport, Vec<ProviderId>), CoreError> {
         let targets = match providers {
             Some(list) if !list.is_empty() => list,
+            _ if !enabled_providers.is_empty() => enabled_providers.to_vec(),
             _ => ALL_PROVIDERS.to_vec(),
         };
 
@@ -178,7 +191,12 @@ impl RefreshManager {
             None
         };
         let state = self.store.load()?;
-        let report = state.to_usage_report(chrono::Utc::now(), filter);
+        let report = state.to_usage_report_with_options(
+            chrono::Utc::now(),
+            filter,
+            enabled_providers,
+            weights,
+        );
         Ok((report, updated))
     }
 

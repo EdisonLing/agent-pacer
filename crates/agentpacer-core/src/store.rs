@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::rename_with_retry;
 use crate::error::CoreError;
+use crate::pacing::{
+    RecommendOptions, compute_global_pacing, compute_window_pacing, recommend_providers,
+};
 use crate::paths::{state_file_path, state_lock_path};
 use crate::schema::{
     Freshness, ProviderId, ProviderReport, ProviderStatus, QuotaWindow, SCHEMA_VERSION,
@@ -143,12 +146,25 @@ impl StoredState {
 
     /// Project persisted state into a normalized `v1` [`UsageReport`] at `now`.
     pub fn to_usage_report(&self, now: DateTime<Utc>, filter: Option<ProviderId>) -> UsageReport {
+        self.to_usage_report_with_options(now, filter, &ALL_PROVIDERS, &BTreeMap::new())
+    }
+
+    /// Project persisted state into a normalized `v1` [`UsageReport`] filtered by `enabled_providers`
+    /// and enriched with per-window pacing, global weekly pacing, and recommended provider.
+    pub fn to_usage_report_with_options(
+        &self,
+        now: DateTime<Utc>,
+        filter: Option<ProviderId>,
+        enabled_providers: &[ProviderId],
+        weights: &BTreeMap<ProviderId, f64>,
+    ) -> UsageReport {
         let targets: Vec<ProviderId> = match filter {
             Some(p) => vec![p],
+            None if !enabled_providers.is_empty() => enabled_providers.to_vec(),
             None => ALL_PROVIDERS.to_vec(),
         };
 
-        let providers = targets
+        let providers: Vec<ProviderReport> = targets
             .into_iter()
             .map(|provider_id| match self.providers.get(&provider_id) {
                 Some(stored) => project_provider(stored, now),
@@ -165,11 +181,20 @@ impl StoredState {
             })
             .collect();
 
-        UsageReport {
+        let global_pacing = compute_global_pacing(&providers, weights);
+        let mut report = UsageReport {
             schema_version: SCHEMA_VERSION,
             generated_at: now,
             providers,
-        }
+            global_pacing,
+            recommended: None,
+        };
+        let rec_opts = RecommendOptions {
+            weights: weights.clone(),
+            ..RecommendOptions::default()
+        };
+        report.recommended = recommend_providers(&report, &rec_opts).recommended;
+        report
     }
 }
 
@@ -182,6 +207,13 @@ fn project_provider(stored: &StoredProvider, now: DateTime<Utc>) -> ProviderRepo
             let remaining_pct = round_pct((100.0 - used_pct).clamp(0.0, 100.0));
             let (resets_in_seconds, resets_in_human, reset_passed) =
                 compute_window_timing(w.resets_at, now);
+            let pacing = compute_window_pacing(
+                remaining_pct,
+                w.window_minutes,
+                resets_in_seconds,
+                w.resets_at.is_some(),
+                reset_passed,
+            );
             QuotaWindow {
                 name: w.name.clone(),
                 model_group: w.model_group.clone(),
@@ -192,6 +224,7 @@ fn project_provider(stored: &StoredProvider, now: DateTime<Utc>) -> ProviderRepo
                 resets_in_seconds,
                 resets_in_human,
                 reset_passed,
+                pacing,
             }
         })
         .collect();
@@ -227,75 +260,12 @@ fn round_pct(value: f64) -> f64 {
 }
 
 /// Minimum percentage remaining required on both `5h` and `7d` windows to recommend a provider.
-pub const MIN_PRIORITY_REMAINING_PCT: f64 = 5.0;
+pub use crate::pacing::MIN_PRIORITY_REMAINING_PCT;
 
-/// Choose which provider to prioritize using next: whichever active provider has the soonest
-/// upcoming weekly (`7d`) reset while still retaining strictly more than 5% remaining on both
-/// its `5h` and `7d` windows.
+/// Choose which provider to prioritize using next via pacing-aware weekly ranking (`available_pace_ratio`,
+/// `5h` runway dampening, and >5% floors on both `5h` & `7d`).
 pub fn recommend_priority_provider(report: &UsageReport) -> Option<ProviderId> {
-    let mut best: Option<(DateTime<Utc>, f64, ProviderId)> = None;
-
-    for p in &report.providers {
-        if p.status == ProviderStatus::Unavailable || p.windows.is_empty() {
-            continue;
-        }
-
-        let candidates: Vec<&QuotaWindow> = match p.provider {
-            ProviderId::Agy => p
-                .windows
-                .iter()
-                .filter(|w| w.model_group.as_deref() != Some("claude_gpt"))
-                .collect(),
-            _ => {
-                let ungrouped: Vec<&QuotaWindow> = p
-                    .windows
-                    .iter()
-                    .filter(|w| w.model_group.is_none())
-                    .collect();
-                if ungrouped.is_empty() {
-                    p.windows.iter().collect()
-                } else {
-                    ungrouped
-                }
-            }
-        };
-
-        let Some(w5h) = candidates.iter().copied().find(|w| w.name == "5h") else {
-            continue;
-        };
-        let Some(w7d) = candidates.iter().copied().find(|w| w.name == "7d") else {
-            continue;
-        };
-
-        let rem_5h = if w5h.reset_passed {
-            100.0
-        } else {
-            w5h.remaining_pct
-        };
-        if rem_5h <= MIN_PRIORITY_REMAINING_PCT {
-            continue;
-        }
-
-        let Some(weekly_reset) = w7d.resets_at else {
-            continue;
-        };
-        if w7d.reset_passed || w7d.remaining_pct <= MIN_PRIORITY_REMAINING_PCT {
-            continue;
-        }
-
-        let is_better = match best {
-            None => true,
-            Some((best_reset, best_rem_7d, _)) => {
-                weekly_reset < best_reset
-                    || (weekly_reset == best_reset && w7d.remaining_pct > best_rem_7d)
-            }
-        };
-        if is_better {
-            best = Some((weekly_reset, w7d.remaining_pct, p.provider));
-        }
-    }
-
-    best.map(|(_, _, provider)| provider)
+    recommend_providers(report, &RecommendOptions::default()).recommended
 }
 
 /// Lock-protected, atomic file-backed store for `state.json`.
@@ -566,15 +536,18 @@ mod tests {
             resets_in_seconds: None,
             resets_in_human: None,
             reset_passed,
+            pacing: None,
         }
     }
 
     #[test]
-    fn priority_picks_soonest_weekly_reset_above_five_percent_threshold() {
+    fn priority_picks_highest_weekly_pace_ratio_above_five_percent_threshold() {
         let now = Utc.with_ymd_and_hms(2026, 12, 13, 12, 0, 0).unwrap();
         let report = UsageReport {
             schema_version: SCHEMA_VERSION,
             generated_at: now,
+            global_pacing: None,
+            recommended: None,
             providers: vec![
                 ProviderReport {
                     provider: ProviderId::Claude,
@@ -661,10 +634,9 @@ mod tests {
             ],
         };
 
-        assert_eq!(
-            recommend_priority_provider(&report),
-            Some(ProviderId::Codex)
-        );
+        // Agy (50% left over 2d = 1.75x weekly pace) beats Codex (1.40x) and Claude (1.63x);
+        // claude_gpt group is excluded from primary ranking.
+        assert_eq!(recommend_priority_provider(&report), Some(ProviderId::Agy));
     }
 
     #[test]
@@ -673,6 +645,8 @@ mod tests {
         let report = UsageReport {
             schema_version: SCHEMA_VERSION,
             generated_at: now,
+            global_pacing: None,
+            recommended: None,
             providers: vec![
                 // Exact 5.0% hourly -> disqualified.
                 ProviderReport {
@@ -764,6 +738,8 @@ mod tests {
         let report = UsageReport {
             schema_version: SCHEMA_VERSION,
             generated_at: now,
+            global_pacing: None,
+            recommended: None,
             providers: vec![
                 ProviderReport {
                     provider: ProviderId::Claude,

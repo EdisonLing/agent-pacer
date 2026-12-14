@@ -2,14 +2,17 @@
 
 pub mod watchers;
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::Future;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
 use agentpacer_core::config::AppConfig;
 use agentpacer_core::error::CoreError;
+use agentpacer_core::pacing::{RecommendOptions, recommend_providers};
 use agentpacer_core::paths::codex_sessions_dir;
 use agentpacer_core::providers::codex::read_latest_codex_rollout;
 use agentpacer_core::refresh::{ProviderRunner, RefreshManager, RefreshMode};
@@ -47,13 +50,16 @@ pub const DEFAULT_COOLDOWN_SECONDS: u64 = 30;
 pub const HARD_REFRESH_FLOOR_SECONDS: u64 = 10;
 
 /// Configuration for the local loopback HTTP/SSE server.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ServerConfig {
     pub host: String,
     pub port: u16,
     pub cooldown_seconds: u64,
     pub hard_floor_seconds: u64,
     pub allowed_origins: Vec<String>,
+    pub enabled_providers: Vec<ProviderId>,
+    pub provider_weights: BTreeMap<ProviderId, f64>,
+    pub config_path: Option<PathBuf>,
 }
 
 impl Default for ServerConfig {
@@ -64,6 +70,9 @@ impl Default for ServerConfig {
             cooldown_seconds: DEFAULT_COOLDOWN_SECONDS,
             hard_floor_seconds: HARD_REFRESH_FLOOR_SECONDS,
             allowed_origins: Vec::new(),
+            enabled_providers: ALL_PROVIDERS.to_vec(),
+            provider_weights: BTreeMap::new(),
+            config_path: None,
         }
     }
 }
@@ -76,6 +85,9 @@ impl From<&AppConfig> for ServerConfig {
             cooldown_seconds: cfg.cooldown_seconds,
             hard_floor_seconds: cfg.hard_floor_seconds,
             allowed_origins: cfg.allowed_origins.clone(),
+            enabled_providers: cfg.effective_enabled_providers(),
+            provider_weights: cfg.provider_weights.clone(),
+            config_path: None,
         }
     }
 }
@@ -125,9 +137,29 @@ impl AppState {
         }
     }
 
-    fn broadcast_current(&self) {
+    pub fn active_enabled_and_weights(&self) -> (Vec<ProviderId>, BTreeMap<ProviderId, f64>) {
+        if let Some(ref cfg_path) = self.config.config_path
+            && let Ok(cfg) = AppConfig::load_from(cfg_path)
+        {
+            return (cfg.effective_enabled_providers(), cfg.provider_weights);
+        }
+        let enabled = if self.config.enabled_providers.is_empty() {
+            ALL_PROVIDERS.to_vec()
+        } else {
+            self.config.enabled_providers.clone()
+        };
+        (enabled, self.config.provider_weights.clone())
+    }
+
+    pub fn broadcast_current(&self) {
+        let (enabled, weights) = self.active_enabled_and_weights();
         if let Ok(state) = self.store.load() {
-            let _ = self.events_tx.send(state.to_usage_report(Utc::now(), None));
+            let _ = self.events_tx.send(state.to_usage_report_with_options(
+                Utc::now(),
+                None,
+                &enabled,
+                &weights,
+            ));
         }
     }
 }
@@ -137,6 +169,7 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/v1/health", get(handle_health))
         .route("/v1/usage", get(handle_usage))
+        .route("/v1/recommend", get(handle_recommend))
         .route("/v1/refresh", post(handle_refresh))
         .route("/v1/events", get(handle_events))
         .layer(middleware::from_fn_with_state(
@@ -166,7 +199,7 @@ where
     resolved_cfg.port = actual_port;
 
     let state = AppState::new(store.clone(), resolved_cfg, custom_runner);
-    let _watcher_guard = watchers::spawn_watchers(store, state.events_tx.clone());
+    let _watcher_guard = watchers::spawn_watchers(store, state.clone());
     let router = build_router(state);
 
     axum::serve(listener, router)
@@ -253,11 +286,12 @@ struct HealthResponse {
 }
 
 async fn handle_health(State(state): State<AppState>) -> Json<HealthResponse> {
+    let (enabled, _) = state.active_enabled_and_weights();
     Json(HealthResponse {
         status: "ok",
         version: env!("CARGO_PKG_VERSION"),
         uptime_seconds: state.started_at.elapsed().as_secs(),
-        providers: ALL_PROVIDERS.to_vec(),
+        providers: enabled,
     })
 }
 
@@ -274,8 +308,11 @@ async fn handle_usage(State(state): State<AppState>, Query(query): Query<UsageQu
         Err(err_resp) => return *err_resp,
     };
 
+    let (enabled, weights) = state.active_enabled_and_weights();
+
     if query.cached {
         if matches!(filter, None | Some(ProviderId::Codex))
+            && (filter.is_some() || enabled.contains(&ProviderId::Codex))
             && let Some(sessions_dir) = codex_sessions_dir()
             && let Ok(Ok(Some(snap))) =
                 tokio::task::spawn_blocking(move || read_latest_codex_rollout(&sessions_dir)).await
@@ -284,7 +321,10 @@ async fn handle_usage(State(state): State<AppState>, Query(query): Query<UsageQu
         }
 
         return match state.store.load() {
-            Ok(stored) => Json(stored.to_usage_report(Utc::now(), filter)).into_response(),
+            Ok(stored) => {
+                Json(stored.to_usage_report_with_options(Utc::now(), filter, &enabled, &weights))
+                    .into_response()
+            }
             Err(err) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": err.to_string() })),
@@ -294,7 +334,11 @@ async fn handle_usage(State(state): State<AppState>, Query(query): Query<UsageQu
     }
 
     let targets = filter.map(|p| vec![p]);
-    match state.refresh.refresh(targets, RefreshMode::Auto).await {
+    match state
+        .refresh
+        .refresh_with_options(targets, RefreshMode::Auto, &enabled, &weights)
+        .await
+    {
         Ok((report, updated)) => {
             if !updated.is_empty() {
                 state.broadcast_current();
@@ -307,6 +351,86 @@ async fn handle_usage(State(state): State<AppState>, Query(query): Query<UsageQu
         )
             .into_response(),
     }
+}
+
+#[derive(Debug, Deserialize)]
+struct RecommendQuery {
+    cached: Option<bool>,
+    providers: Option<String>,
+    min_5h_pct: Option<f64>,
+    min_7d_pct: Option<f64>,
+    min_weekly_pace_ratio: Option<f64>,
+    max_stale_seconds: Option<i64>,
+}
+
+async fn handle_recommend(
+    State(state): State<AppState>,
+    Query(query): Query<RecommendQuery>,
+) -> Response {
+    let (enabled, weights) = state.active_enabled_and_weights();
+
+    let requested_providers = match parse_provider_list(query.providers.as_deref()) {
+        Ok(list) => list,
+        Err(err_resp) => return *err_resp,
+    };
+
+    let cached = query.cached.unwrap_or(true);
+    let report = if cached {
+        if enabled.contains(&ProviderId::Codex)
+            && let Some(sessions_dir) = codex_sessions_dir()
+            && let Ok(Ok(Some(snap))) =
+                tokio::task::spawn_blocking(move || read_latest_codex_rollout(&sessions_dir)).await
+        {
+            let _ = state.store.merge_snapshot(snap);
+        }
+        match state.store.load() {
+            Ok(stored) => stored.to_usage_report_with_options(Utc::now(), None, &enabled, &weights),
+            Err(err) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": err.to_string() })),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        let targets = requested_providers.clone();
+        match state
+            .refresh
+            .refresh_with_options(targets, RefreshMode::Auto, &enabled, &weights)
+            .await
+        {
+            Ok((report, updated)) => {
+                if !updated.is_empty() {
+                    state.broadcast_current();
+                }
+                report
+            }
+            Err(err) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": err.to_string() })),
+                )
+                    .into_response();
+            }
+        }
+    };
+
+    let mut opts = RecommendOptions {
+        allowed_providers: requested_providers.or(Some(enabled)),
+        weights,
+        ..RecommendOptions::default()
+    };
+    if let Some(v) = query.min_5h_pct {
+        opts.min_5h_pct = v;
+    }
+    if let Some(v) = query.min_7d_pct {
+        opts.min_7d_pct = v;
+    }
+    opts.min_weekly_pace_ratio = query.min_weekly_pace_ratio;
+    opts.max_stale_seconds = query.max_stale_seconds;
+
+    Json(recommend_providers(&report, &opts)).into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -342,10 +466,16 @@ async fn handle_refresh(
         }
     };
 
+    let (enabled, weights) = state.active_enabled_and_weights();
+
     if query.async_mode && !query.force {
         let providers = parsed_body.providers;
         tokio::spawn(async move {
-            if let Ok((_, updated)) = state.refresh.refresh(providers, RefreshMode::Auto).await
+            let (cur_enabled, cur_weights) = state.active_enabled_and_weights();
+            if let Ok((_, updated)) = state
+                .refresh
+                .refresh_with_options(providers, RefreshMode::Auto, &cur_enabled, &cur_weights)
+                .await
                 && !updated.is_empty()
             {
                 state.broadcast_current();
@@ -364,7 +494,11 @@ async fn handle_refresh(
         RefreshMode::Auto
     };
 
-    match state.refresh.refresh(parsed_body.providers, mode).await {
+    match state
+        .refresh
+        .refresh_with_options(parsed_body.providers, mode, &enabled, &weights)
+        .await
+    {
         Ok((report, updated)) => {
             if !updated.is_empty() {
                 state.broadcast_current();
@@ -415,16 +549,35 @@ fn parse_provider_filter(raw: Option<&str>) -> Result<Option<ProviderId>, Box<Re
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
-    match s.to_ascii_lowercase().as_str() {
-        "claude" => Ok(Some(ProviderId::Claude)),
-        "codex" => Ok(Some(ProviderId::Codex)),
-        "agy" => Ok(Some(ProviderId::Agy)),
-        _ => Err(Box::new(
+    ProviderId::from_str_id(s).map(Some).ok_or_else(|| {
+        Box::new(
             (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({ "error": format!("unknown provider '{s}'") })),
             )
                 .into_response(),
-        )),
+        )
+    })
+}
+
+fn parse_provider_list(raw: Option<&str>) -> Result<Option<Vec<ProviderId>>, Box<Response>> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let mut out = Vec::new();
+    for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let id = ProviderId::from_str_id(part).ok_or_else(|| {
+            Box::new(
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": format!("unknown provider '{part}'") })),
+                )
+                    .into_response(),
+            )
+        })?;
+        if !out.contains(&id) {
+            out.push(id);
+        }
     }
+    Ok(if out.is_empty() { None } else { Some(out) })
 }

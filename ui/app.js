@@ -12,6 +12,7 @@
 
   const VIEW_STYLE_KEY = "agentpacer.viewStyle";
   const SHOW_AGY_3P_KEY = "agentpacer.showAgyThirdParty";
+  const EFFECTS_LEVEL_KEY = "agentpacer.effectsLevel";
   const DISMISSED_SETUP_KEY = "agentpacer.dismissedSetupSig";
   const RING_RADIUS = 25;
   const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
@@ -21,6 +22,8 @@
   let eventSource = null;
   let showAgyThirdParty = localStorage.getItem(SHOW_AGY_3P_KEY) === "true";
   let ringMode = localStorage.getItem(VIEW_STYLE_KEY) === "rings";
+  let effectsLevel = localStorage.getItem(EFFECTS_LEVEL_KEY) === "glow" ? "glow" : "low";
+  let enabledProviders = ["claude", "codex", "agy"];
   let autoRefreshOnReset = true;
   let overlayFadeOnMonitor = false;
 
@@ -42,11 +45,13 @@
   const settingFadeBtn = document.getElementById("setting-fade-monitor");
   const settingAgy3pBtn = document.getElementById("setting-agy-3p");
   const settingAutoRefreshBtn = document.getElementById("setting-auto-refresh");
+  const settingEffectsBtn = document.getElementById("setting-effects");
   const codexHookBadgeEl = document.getElementById("codex-hook-badge");
   const btnLabel = refreshBtn.querySelector(".btn-label");
   const bannerEl = document.getElementById("status-banner");
   const sseDotEl = document.getElementById("sse-dot");
   const generatedEl = document.getElementById("generated-at");
+  const globalPacingEl = document.getElementById("global-pacing");
 
   async function resolveApiBase() {
     try {
@@ -163,8 +168,29 @@
     return "ok";
   }
 
-  function renderWindowRow(w) {
-    const resetPassed = isWindowResetPassed(w);
+  function expectedRemainingPct(w, nowMs = Date.now()) {
+    if (isWindowResetPassed(w, nowMs) || !w.resets_at) return null;
+    const mins = w.window_minutes || (w.name === "5h" ? 300 : w.name === "7d" ? 10080 : null);
+    if (!mins || mins <= 0) {
+      return typeof w.pacing?.expected_remaining_pct === "number"
+        ? w.pacing.expected_remaining_pct
+        : null;
+    }
+    const secsLeft = Math.max(0, (Date.parse(w.resets_at) - nowMs) / 1000);
+    const totalSecs = mins * 60;
+    return Math.max(0, Math.min(100, (secsLeft / totalSecs) * 100));
+  }
+
+  function formatPaceDetail(remaining, expected) {
+    if (expected == null) return "";
+    const delta = Math.round(remaining - expected);
+    const sign = delta >= 0 ? "+" : "";
+    const ratio = (remaining / Math.max(1, expected)).toFixed(2);
+    return ` · pace target ${Math.round(expected)}% (${sign}${delta}%, ${ratio}x)`;
+  }
+
+  function renderWindowRow(w, nowMs = Date.now()) {
+    const resetPassed = isWindowResetPassed(w, nowMs);
     const row = document.createElement("div");
     row.className = resetPassed ? "window-row reset-unverified" : "window-row";
 
@@ -180,6 +206,8 @@
       Math.min(100, w.remaining_pct ?? 100 - w.used_pct)
     );
     const remaining = resetPassed ? 100 : rawRemaining;
+    const expected = expectedRemainingPct(w, nowMs);
+    const paceDetail = formatPaceDetail(remaining, expected);
     const usedRounded = Math.round(w.used_pct);
 
     const stats = document.createElement("span");
@@ -187,7 +215,7 @@
     if (resetPassed) {
       stats.title = `Reset passed — showing 100% optimistically (last observed: ${usedRounded}% used)`;
     } else if (w.resets_at) {
-      stats.title = `${usedRounded}% used · Local reset: ${new Date(
+      stats.title = `${usedRounded}% used${paceDetail} · Local reset: ${new Date(
         w.resets_at
       ).toLocaleString()}`;
     } else {
@@ -206,6 +234,13 @@
     fill.className = `bar-fill ${barClass(remaining)}`;
     fill.style.width = `${remaining}%`;
     track.append(fill);
+
+    if (expected != null) {
+      const tick = document.createElement("span");
+      tick.className = "bar-pace-tick";
+      tick.style.left = `${expected.toFixed(1)}%`;
+      track.append(tick);
+    }
 
     row.append(meta, track);
     return row;
@@ -262,6 +297,31 @@
     setSwitchUi(settingFadeBtn, overlayFadeOnMonitor);
   }
 
+  function applyEffectsUi(level) {
+    effectsLevel = level === "glow" ? "glow" : "low";
+    const glow = effectsLevel === "glow";
+    document.documentElement.classList.toggle("effects-glow", glow);
+    document.body.classList.toggle("effects-glow", glow);
+    if (settingEffectsBtn) {
+      settingEffectsBtn.textContent = glow ? "Glow" : "Low";
+      settingEffectsBtn.classList.toggle("on", glow);
+      settingEffectsBtn.classList.toggle("off", !glow);
+      settingEffectsBtn.setAttribute("aria-pressed", String(glow));
+    }
+  }
+
+  function renderEnabledProvidersUi(list) {
+    if (Array.isArray(list) && list.length > 0) {
+      enabledProviders = list;
+    }
+    for (const btn of document.querySelectorAll("[data-provider-toggle]")) {
+      const p = btn.dataset.providerToggle;
+      const enabled = enabledProviders.includes(p);
+      btn.dataset.enabled = String(enabled);
+      setSwitchUi(btn, enabled);
+    }
+  }
+
   function renderSetupStatus(status) {
     if (!status) return;
     const map = {
@@ -312,11 +372,11 @@
 
     if (setupNudgeEl && setupNudgeEnableBtn) {
       const missing = [];
-      if (status.claude_cli_installed) {
+      if (enabledProviders.includes("claude") && status.claude_cli_installed) {
         if (!status.claude_hook) missing.push("Claude CLI");
         if (!status.claude_ide_hook) missing.push("Claude IDE");
       }
-      if (status.agy_cli_installed) {
+      if (enabledProviders.includes("agy") && status.agy_cli_installed) {
         if (!status.agy_hook) missing.push("Antigravity CLI");
         if (!status.agy_ide_hook) missing.push("Antigravity IDE");
       }
@@ -359,14 +419,16 @@
     showSettingsMsg(null);
   }
 
-  function renderWindowRing(w) {
+  function renderWindowRing(w, nowMs = Date.now()) {
     const svgNs = "http://www.w3.org/2000/svg";
-    const resetPassed = isWindowResetPassed(w);
+    const resetPassed = isWindowResetPassed(w, nowMs);
     const rawRemaining = Math.max(
       0,
       Math.min(100, w.remaining_pct ?? 100 - w.used_pct)
     );
     const remaining = resetPassed ? 100 : rawRemaining;
+    const expected = expectedRemainingPct(w, nowMs);
+    const paceDetail = formatPaceDetail(remaining, expected);
     const usedRounded = Math.round(w.used_pct);
     const labelText = formatWindowLabel(w);
     const countdownText = formatCountdown(w);
@@ -376,7 +438,7 @@
     if (resetPassed) {
       item.title = `${labelText}: 100% left (optimistic reset; last observed: ${usedRounded}% used)`;
     } else if (w.resets_at) {
-      item.title = `${labelText}: ${Math.round(remaining)}% left (${usedRounded}% used) · ${countdownText} (${new Date(w.resets_at).toLocaleString()})`;
+      item.title = `${labelText}: ${Math.round(remaining)}% left (${usedRounded}% used)${paceDetail} · ${countdownText} (${new Date(w.resets_at).toLocaleString()})`;
     } else {
       item.title = `${labelText}: ${Math.round(remaining)}% left (${usedRounded}% used) · ${countdownText}`;
     }
@@ -408,6 +470,21 @@
 
     svg.append(track, fill);
 
+    if (expected != null) {
+      const theta = (expected / 100) * Math.PI * 2;
+      const cos = Math.cos(theta);
+      const sin = Math.sin(theta);
+      const rIn = RING_RADIUS - 4.2;
+      const rOut = RING_RADIUS + 4.2;
+      const tick = document.createElementNS(svgNs, "line");
+      tick.setAttribute("class", "ring-pace-tick");
+      tick.setAttribute("x1", (32 + rIn * cos).toFixed(2));
+      tick.setAttribute("y1", (32 + rIn * sin).toFixed(2));
+      tick.setAttribute("x2", (32 + rOut * cos).toFixed(2));
+      tick.setAttribute("y2", (32 + rOut * sin).toFixed(2));
+      svg.append(tick);
+    }
+
     const value = document.createElement("span");
     value.className = "ring-value";
     value.textContent = `${Math.round(remaining)}%`;
@@ -426,19 +503,19 @@
     return item;
   }
 
-  function renderWindowsContainer(windows) {
+  function renderWindowsContainer(windows, nowMs = Date.now()) {
     if (ringMode) {
       const grid = document.createElement("div");
       grid.className = "rings-grid";
       for (const w of windows) {
-        grid.append(renderWindowRing(w));
+        grid.append(renderWindowRing(w, nowMs));
       }
       return grid;
     }
 
     const frag = document.createDocumentFragment();
     for (const w of windows) {
-      frag.append(renderWindowRow(w));
+      frag.append(renderWindowRow(w, nowMs));
     }
     return frag;
   }
@@ -481,22 +558,49 @@
         continue;
       }
 
+      const expected7d = expectedRemainingPct(w7d, nowMs) ?? 100;
+      const baseRatio = Math.min(10, rem7d / Math.max(1, expected7d));
+      const runway = rem5h < 25 ? 0.5 + 0.5 * (rem5h / 25) : 1.0;
+      const score = baseRatio * runway;
+
       if (
         !best ||
-        weeklyResetMs < best.weeklyResetMs ||
-        (weeklyResetMs === best.weeklyResetMs && rem7d > best.rem7d)
+        score > best.score ||
+        (score === best.score && weeklyResetMs < best.weeklyResetMs)
       ) {
-        best = { provider: p.provider, weeklyResetMs, rem7d };
+        best = { provider: p.provider, score, weeklyResetMs };
       }
     }
     return best ? best.provider : null;
+  }
+
+  function renderGlobalPacing(gp) {
+    if (!globalPacingEl) return;
+    if (!gp || gp.providers_counted === 0) {
+      globalPacingEl.className = "global-pacing hidden";
+      globalPacingEl.textContent = "";
+      globalPacingEl.title = "";
+      return;
+    }
+    const actual = Math.round(gp.actual_remaining_pct);
+    const expected = Math.round(gp.expected_remaining_pct);
+    const delta = Math.round(gp.pace_delta_pct);
+    const sign = delta >= 0 ? "+" : "";
+    const statusCls = gp.status || "on_pace";
+    globalPacingEl.className = `global-pacing ${statusCls}`;
+    globalPacingEl.textContent = `Week ${actual}% (${sign}${delta}%)`;
+    const ratio =
+      gp.available_pace_ratio != null ? ` · ${gp.available_pace_ratio.toFixed(2)}x pace` : "";
+    globalPacingEl.title = `Global weekly pool across ${gp.providers_counted} vendor(s): ${gp.actual_remaining_pct.toFixed(1)}% left vs ${gp.expected_remaining_pct.toFixed(1)}% linear target (${sign}${gp.pace_delta_pct.toFixed(1)}%${ratio})`;
   }
 
   function renderReport(report) {
     lastReport = report;
     providersEl.innerHTML = "";
     const nowMs = Date.now();
-    const priorityProvider = pickPriorityProvider(report.providers || [], nowMs);
+    const priorityProvider =
+      report.recommended || pickPriorityProvider(report.providers || [], nowMs);
+    renderGlobalPacing(report.global_pacing);
 
     for (const p of report.providers || []) {
       const card = document.createElement("section");
@@ -504,7 +608,7 @@
       card.className = isPriority ? "card recommended" : "card";
       if (isPriority) {
         card.title =
-          "Suggested next: weekly quota resets soonest with >5% remaining on 5h & 7d";
+          "Suggested next: best weekly surplus pace with >5% remaining on 5h & 7d";
       }
 
       const head = document.createElement("div");
@@ -550,7 +654,7 @@
         ? p.windows.filter((w) => w.model_group === "claude_gpt")
         : [];
 
-      card.append(renderWindowsContainer(primaryWindows));
+      card.append(renderWindowsContainer(primaryWindows, nowMs));
 
       if (showAgyThirdParty && extraWindows.length > 0) {
         const extraSection = document.createElement("div");
@@ -558,7 +662,7 @@
 
         const extraList = document.createElement("div");
         extraList.className = "extra-windows";
-        extraList.append(renderWindowsContainer(extraWindows));
+        extraList.append(renderWindowsContainer(extraWindows, nowMs));
         extraSection.append(extraList);
 
         card.append(extraSection);
@@ -665,6 +769,7 @@
   async function init() {
     applyRingModeUi(ringMode);
     applyAgyThirdPartyUi(showAgyThirdParty);
+    applyEffectsUi(effectsLevel);
     const invoke = window.__TAURI__?.core?.invoke;
     if (invoke) {
       void invoke("set_ring_mode", { enabled: ringMode });
@@ -681,9 +786,16 @@
       } catch {
         applyOverlayFadeModeUi(false);
       }
+      try {
+        const providersList = await invoke("get_enabled_providers");
+        renderEnabledProvidersUi(providersList);
+      } catch {
+        renderEnabledProvidersUi(enabledProviders);
+      }
     } else {
       applyAutoRefreshUi(true);
       applyOverlayFadeModeUi(false);
+      renderEnabledProvidersUi(enabledProviders);
     }
 
     await resolveApiBase();
@@ -737,6 +849,40 @@
     if (settingFadeBtn) settingFadeBtn.addEventListener("click", toggleFadeMonitor);
     if (settingAgy3pBtn) settingAgy3pBtn.addEventListener("click", toggleAgyThirdParty);
     if (settingAutoRefreshBtn) settingAutoRefreshBtn.addEventListener("click", toggleAutoRefresh);
+    if (settingEffectsBtn) {
+      settingEffectsBtn.addEventListener("click", () => {
+        const next = effectsLevel === "glow" ? "low" : "glow";
+        localStorage.setItem(EFFECTS_LEVEL_KEY, next);
+        applyEffectsUi(next);
+      });
+    }
+
+    for (const btn of document.querySelectorAll("[data-provider-toggle]")) {
+      btn.addEventListener("click", async () => {
+        const tauriInvoke = window.__TAURI__?.core?.invoke;
+        if (!tauriInvoke) return;
+        const provider = btn.dataset.providerToggle;
+        const next = btn.dataset.enabled !== "true";
+        btn.disabled = true;
+        showSettingsMsg(null);
+        try {
+          const updatedList = await tauriInvoke("set_provider_enabled", {
+            provider,
+            enabled: next,
+          });
+          renderEnabledProvidersUi(updatedList);
+          await fetchCached();
+          void refreshSetupStatus();
+          if (next) {
+            void fetchLive();
+          }
+        } catch (err) {
+          showSettingsMsg(String(err), true);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    }
 
     if (settingsBtn) {
       settingsBtn.addEventListener("click", () => {
@@ -906,6 +1052,11 @@
       });
       await listen("overlay-fade-mode-changed", (evt) => {
         applyOverlayFadeModeUi(Boolean(evt.payload));
+      });
+      await listen("enabled-providers-changed", async (evt) => {
+        renderEnabledProvidersUi(evt.payload);
+        await fetchCached();
+        void refreshSetupStatus();
       });
       await listen("reset-auto-refresh", (evt) => {
         if (Array.isArray(evt.payload) && evt.payload.length > 0) {

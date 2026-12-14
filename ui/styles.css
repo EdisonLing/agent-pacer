@@ -175,6 +175,7 @@ body {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+  padding: 3px;
   display: flex;
   flex-direction: column;
   gap: clamp(8px, 1.8vh, 18px);
@@ -200,6 +201,40 @@ body {
   box-shadow:
     0 0 0 1px rgba(56, 189, 248, 0.14),
     inset 0 0 18px rgba(56, 189, 248, 0.06);
+}
+
+html.effects-glow .card.recommended {
+  border-color: rgba(56, 189, 248, 0.78);
+  animation: recommended-glow 3.4s ease-in-out infinite;
+}
+
+html.effects-glow .card.recommended .priority-dot {
+  width: 7px;
+  height: 7px;
+  box-shadow:
+    0 0 10px rgba(56, 189, 248, 0.95),
+    0 0 18px rgba(56, 189, 248, 0.55);
+}
+
+html.effects-glow .card.recommended .ring-fill,
+html.effects-glow .card.recommended .bar-fill {
+  filter: drop-shadow(0 0 5px rgba(56, 189, 248, 0.38));
+}
+
+@keyframes recommended-glow {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px rgba(56, 189, 248, 0.28),
+      0 0 12px rgba(56, 189, 248, 0.2),
+      inset 0 0 18px rgba(56, 189, 248, 0.09);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px rgba(56, 189, 248, 0.46),
+      0 0 22px rgba(56, 189, 248, 0.36),
+      inset 0 0 24px rgba(56, 189, 248, 0.14);
+  }
 }
 
 .card-head {
@@ -272,17 +307,29 @@ body {
 }
 
 .bar-track {
+  position: relative;
   width: 100%;
   height: clamp(6px, 1.4vh, 14px);
   background: var(--track);
   border-radius: 999px;
-  overflow: hidden;
 }
 
 .bar-fill {
   height: 100%;
   border-radius: 999px;
   transition: width 0.25s ease;
+}
+
+.bar-pace-tick {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  transform: translateX(-1px);
+  border-radius: 1px;
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 4px rgba(0, 0, 0, 0.65);
+  pointer-events: none;
 }
 
 .bar-fill.ok {
@@ -356,6 +403,31 @@ body {
 .footer-toggle.needs-setup {
   border-color: rgba(56, 189, 248, 0.55);
   color: #7dd3fc;
+}
+
+.global-pacing {
+  font-size: clamp(10px, 1.3vmin, 12px);
+  font-variant-numeric: tabular-nums;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(30, 41, 59, 0.85);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.global-pacing.hidden {
+  display: none;
+}
+
+.global-pacing.surplus {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.14);
+}
+
+.global-pacing.tight,
+.global-pacing.depleted {
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.14);
 }
 
 .setup-nudge {
@@ -617,6 +689,10 @@ html.overlay-mode.overlay-hovered .card.recommended {
   border-color: rgba(56, 189, 248, 0.68);
 }
 
+html.overlay-mode.effects-glow .card.recommended {
+  border-color: rgba(56, 189, 248, 0.82);
+}
+
 html.overlay-mode .extra-section {
   border-top-color: transparent;
 }
@@ -752,6 +828,12 @@ html.overlay-mode .resize-handle {
 
 .ring-fill.crit {
   stroke: var(--crit);
+}
+
+.ring-pace-tick {
+  stroke: rgba(255, 255, 255, 0.92);
+  stroke-width: 2;
+  stroke-linecap: round;
 }
 
 .ring-value {

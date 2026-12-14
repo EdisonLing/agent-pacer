@@ -3,6 +3,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::pacing::{GlobalPacing, WindowPacing};
+
 /// Current normalized report schema version.
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -13,6 +15,17 @@ pub enum ProviderId {
     Claude,
     Codex,
     Agy,
+}
+
+impl ProviderId {
+    pub fn from_str_id(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "claude" => Some(Self::Claude),
+            "codex" => Some(Self::Codex),
+            "agy" => Some(Self::Agy),
+            _ => None,
+        }
+    }
 }
 
 impl std::fmt::Display for ProviderId {
@@ -69,6 +82,8 @@ pub struct QuotaWindow {
     pub resets_in_seconds: Option<i64>,
     pub resets_in_human: Option<String>,
     pub reset_passed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pacing: Option<WindowPacing>,
 }
 
 /// Normalized quota snapshot for a single provider.
@@ -90,4 +105,8 @@ pub struct UsageReport {
     pub schema_version: u32,
     pub generated_at: DateTime<Utc>,
     pub providers: Vec<ProviderReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_pacing: Option<GlobalPacing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<ProviderId>,
 }

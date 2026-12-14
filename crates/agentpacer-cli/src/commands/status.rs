@@ -11,6 +11,8 @@ use chrono::Utc;
 /// Sync passive Codex rollout logs (or trigger active refresh if `--refresh`) and display usage.
 pub fn run(json: bool, filter: Option<ProviderId>, refresh: bool) -> i32 {
     let store = StateStore::new(app_data_dir());
+    let cfg = AppConfig::load_from(&config_file_path(&app_config_dir())).unwrap_or_default();
+    let enabled = cfg.effective_enabled_providers();
 
     if refresh {
         let rt = match tokio::runtime::Builder::new_current_thread()
@@ -23,10 +25,14 @@ pub fn run(json: bool, filter: Option<ProviderId>, refresh: bool) -> i32 {
                 return 1;
             }
         };
-        let cfg = AppConfig::load_from(&config_file_path(&app_config_dir())).unwrap_or_default();
         let mgr = RefreshManager::from_config(store, &cfg);
         let targets = filter.map(|p| vec![p]);
-        return match rt.block_on(mgr.refresh(targets, RefreshMode::Auto)) {
+        return match rt.block_on(mgr.refresh_with_options(
+            targets,
+            RefreshMode::Auto,
+            &enabled,
+            &cfg.provider_weights,
+        )) {
             Ok((report, _)) => emit_report(&report, json),
             Err(err) => {
                 eprintln!("Refresh failed: {err}");
@@ -36,6 +42,7 @@ pub fn run(json: bool, filter: Option<ProviderId>, refresh: bool) -> i32 {
     }
 
     if matches!(filter, None | Some(ProviderId::Codex))
+        && (filter.is_some() || enabled.contains(&ProviderId::Codex))
         && let Some(sessions_dir) = codex_sessions_dir()
         && let Ok(Some(snapshot)) = read_latest_codex_rollout(&sessions_dir)
     {
@@ -50,7 +57,8 @@ pub fn run(json: bool, filter: Option<ProviderId>, refresh: bool) -> i32 {
         }
     };
 
-    let report = state.to_usage_report(Utc::now(), filter);
+    let report =
+        state.to_usage_report_with_options(Utc::now(), filter, &enabled, &cfg.provider_weights);
     emit_report(&report, json)
 }
 
@@ -83,10 +91,20 @@ pub fn print_table(report: &UsageReport) {
         print_provider_rows(provider);
     }
 
+    if let Some(gp) = &report.global_pacing {
+        let sign = if gp.pace_delta_pct >= 0.0 { "+" } else { "" };
+        println!(
+            "\nGlobal 7d pool: {:.1}% left vs {:.1}% target ({}{:.1}% pace)",
+            gp.actual_remaining_pct, gp.expected_remaining_pct, sign, gp.pace_delta_pct
+        );
+    }
+
     if report.providers.len() > 1
-        && let Some(priority) = recommend_priority_provider(report)
+        && let Some(priority) = report
+            .recommended
+            .or_else(|| recommend_priority_provider(report))
     {
-        println!("\nSuggested next: {priority} (weekly resets soonest with >5% left)");
+        println!("Suggested next: {priority} (highest weekly pace surplus with >5% left)");
     }
 }
 

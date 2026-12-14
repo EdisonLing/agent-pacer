@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod error;
+pub mod pacing;
 pub mod paths;
 pub mod providers;
 pub mod refresh;

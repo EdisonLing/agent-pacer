@@ -1,11 +1,17 @@
 //! Persistent TOML configuration (`config.toml`) for AgentPacer.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
+use crate::schema::ProviderId;
+
+fn default_enabled_providers() -> Vec<ProviderId> {
+    vec![ProviderId::Claude, ProviderId::Codex, ProviderId::Agy]
+}
 
 /// User configuration stored in `config.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -20,6 +26,10 @@ pub struct AppConfig {
     pub reset_alerts_enabled: bool,
     pub auto_refresh_on_reset: bool,
     pub overlay_fade_on_monitor: bool,
+    #[serde(default = "default_enabled_providers")]
+    pub enabled_providers: Vec<ProviderId>,
+    #[serde(default)]
+    pub provider_weights: BTreeMap<ProviderId, f64>,
     pub claude_statusline_passthrough: Option<String>,
     pub agy_statusline_passthrough: Option<String>,
 }
@@ -36,6 +46,8 @@ impl Default for AppConfig {
             reset_alerts_enabled: true,
             auto_refresh_on_reset: true,
             overlay_fade_on_monitor: false,
+            enabled_providers: default_enabled_providers(),
+            provider_weights: BTreeMap::new(),
             claude_statusline_passthrough: None,
             agy_statusline_passthrough: None,
         }
@@ -43,6 +55,21 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// Return deduplicated active providers in canonical order, falling back to all 3 if empty.
+    pub fn effective_enabled_providers(&self) -> Vec<ProviderId> {
+        let mut out = Vec::new();
+        for p in default_enabled_providers() {
+            if self.enabled_providers.contains(&p) && !out.contains(&p) {
+                out.push(p);
+            }
+        }
+        if out.is_empty() {
+            default_enabled_providers()
+        } else {
+            out
+        }
+    }
+
     /// Load configuration from `path`, returning [`AppConfig::default()`] if the file does not exist.
     pub fn load_from(path: &Path) -> Result<Self, CoreError> {
         match fs::read_to_string(path) {
@@ -136,5 +163,10 @@ mod tests {
         let loaded = AppConfig::load_from(&cfg_path).unwrap();
         assert!(loaded.auto_refresh_on_reset);
         assert!(!loaded.overlay_fade_on_monitor);
+        assert_eq!(
+            loaded.effective_enabled_providers(),
+            vec![ProviderId::Claude, ProviderId::Codex, ProviderId::Agy]
+        );
+        assert!(loaded.provider_weights.is_empty());
     }
 }

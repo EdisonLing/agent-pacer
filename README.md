@@ -22,8 +22,8 @@
 - **Pixel-Locked Translucent Overlay:** Clicking **Overlay** (or toggling **Overlay Mode** in the tray menu) hides window chrome in place so gauges never shift, enables always-on-top cursor passthrough, and supports two cursor-fade modes via the footer **Dim** toggle:
   - `Dim: Away` — dims the overlay when your cursor is away and brightens on hover.
   - `Dim: Screen` — stays solid when your cursor is on another display (ideal for side monitors) and fades whenever your cursor enters the overlay's screen.
-- **Compact Rings, Alignment & Priority Hint:** Switch between **Bars** and circular **Rings**; open **⚙ Settings & Live Hooks** (or right-click the tray → **Settings & Live Hooks…**) to toggle live CLI/IDE hooks (`Claude CLI`, `Claude IDE`, `Antigravity CLI`, `Antigravity IDE / 2.0`), **Start on Login**, **Fade Overlay on Monitor**, **Show Antigravity Claude/GPT** (`Agy 3P`, off by default for uniform 3-card alignment), and **Auto-Refresh on Reset** without touching the command line. Active providers highlight whichever weekly (`7d`) quota resets soonest with `> 5%` remaining on `5h` and `7d`.
-- **Live Per-Vendor Age & Hybrid Resets:** Each card header shows a compact grey age label (`now`, `<5m`, `<15m`, `<1h`, `<12h`, `>12h`) ticked locally from `observed_at` (with full timestamp and telemetry source on hover). Passed resets immediately show an optimistic `100% left` and, when **Auto-refresh** is on while visible, run one targeted verification refresh 15s post-reset.
+- **Compact Rings, Alignment & Priority Glow:** Switch between **Bars** and circular **Rings** (both displaying crisp white linear pace-target tick marks on active windows) and spot the recommended vendor via `Visual Effects: Low | Glow` (default subtle highlight, or smooth breathing glow on `Glow`). Open **⚙ Settings & Live Hooks** (or right-click the tray → **Settings & Live Hooks…**) to toggle **Enabled Vendors**, live CLI/IDE hooks (`Claude CLI`, `Claude IDE`, `Antigravity CLI`, `Antigravity IDE / 2.0`), **Start on Login**, **Fade Overlay on Monitor**, **Show Antigravity Claude/GPT** (`Agy 3P`), **Auto-Refresh on Reset**, and **Visual Effects** — with a compact dismissible footer prompt only when detected CLIs still need live hooks.
+- **Global Weekly Pacing, Per-Vendor Age & Hybrid Resets:** The normal-mode footer shows a weighted **Global Weekly Pacing** badge (`Week 62% (+9%)`) across all active enabled vendors even when reset days are staggered, while each card header shows a compact grey age label (`now`, `<5m`, `<15m`, `<1h`, `<12h`, `>12h`) ticked locally from `observed_at` (with full timestamp and source on hover). Passed resets immediately show an optimistic `100% left` and, when **Auto-refresh** is on while visible, run one targeted verification refresh 15s post-reset.
 
 ## Repository Layout
 
@@ -77,7 +77,8 @@ cargo run -p agentpacer-cli -- serve --no-tray
 
 | Command | Purpose |
 | :--- | :--- |
-| `agentpacer status [--json] [--provider <id>] [--refresh]` | Show normalized usage, remaining time until reset, and freshness |
+| `agentpacer status [--json] [--provider <id>] [--refresh]` | Show normalized usage, pacing targets, remaining time until reset, and freshness |
+| `agentpacer recommend [--json] [--live] [--provider <id>...] [--min-5h-pct <n>] [--min-weekly-pace-ratio <n>]` | Rank enabled vendors by weekly pacing surplus and return the recommended vendor |
 | `agentpacer ingest <claude\|agy>` | Read `statusLine` JSON from `stdin` and update `state.json` atomically |
 | `agentpacer notify <claude\|agy>` | Handle IDE/CLI `Stop` hooks cleanly (emit `{}` and trigger async background refresh when cooldown allows) |
 | `agentpacer refresh [--provider <id>] [--force] [--json]` | Run zero-token active refresh via official CLI adapters |
@@ -90,7 +91,8 @@ cargo run -p agentpacer-cli -- serve --no-tray
 | Endpoint | Method | Behavior |
 | :--- | :--- | :--- |
 | `/v1/health` | `GET` | Service version, uptime, and enabled providers |
-| `/v1/usage` | `GET` | Default-live usage report (single-flight + `30s` cooldown; `?provider=claude\|codex\|agy` optional). Pass `?cached=true` for an instant (`< 5 ms`) read-only snapshot |
+| `/v1/usage` | `GET` | Default-live usage report with per-window `pacing`, `global_pacing`, and `recommended` (single-flight + `30s` cooldown; `?provider=claude\|codex\|agy` optional). Pass `?cached=true` for an instant (`< 5 ms`) read-only snapshot |
+| `/v1/recommend` | `GET` | Pacing-aware vendor ranking & surplus signal (`?cached=true` default, `?providers=`, `?min_5h_pct=`, `?min_7d_pct=`, `?min_weekly_pace_ratio=`, `?max_stale_seconds=`) |
 | `/v1/refresh` | `POST` | Explicit refresh trigger (`{"providers": [...]}` and `?force=true` optional; `?async=true` returns `202 Accepted` immediately while refreshing in background; returns `429` with `retry_after_seconds` inside the `10s` hard floor) |
 | `/v1/events` | `GET` | Server-Sent Events (`text/event-stream`) emitting `event: usage` payloads |
 
