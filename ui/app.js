@@ -333,6 +333,18 @@
     }
   }
 
+  function applyOverlayUi(active) {
+    const enabled = Boolean(active);
+    document.documentElement.classList.toggle("overlay-mode", enabled);
+    document.body.classList.toggle("overlay-mode", enabled);
+    if (enabled) {
+      closeSettingsPanel();
+    } else {
+      document.documentElement.classList.remove("overlay-hovered");
+      document.body.classList.remove("overlay-hovered");
+    }
+  }
+
   function applyEffectsUi(level) {
     effectsLevel = level === "glow" ? "glow" : "low";
     const glow = effectsLevel === "glow";
@@ -892,6 +904,12 @@
       } catch {
         applyPacingModeUi("linear");
       }
+      try {
+        const isOverlay = await invoke("get_overlay_mode");
+        applyOverlayUi(isOverlay);
+      } catch {
+        applyOverlayUi(false);
+      }
     } else {
       applyAutoRefreshUi(true);
       applyOverlayFadeModeUi(false);
@@ -1131,15 +1149,7 @@
     const listen = window.__TAURI__?.event?.listen;
     if (listen) {
       await listen("overlay-changed", (evt) => {
-        const active = Boolean(evt.payload);
-        document.documentElement.classList.toggle("overlay-mode", active);
-        document.body.classList.toggle("overlay-mode", active);
-        if (active) {
-          closeSettingsPanel();
-        } else {
-          document.documentElement.classList.remove("overlay-hovered");
-          document.body.classList.remove("overlay-hovered");
-        }
+        applyOverlayUi(evt.payload);
       });
       await listen("open-settings", () => {
         openSettingsPanel();

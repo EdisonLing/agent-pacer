@@ -18,7 +18,7 @@
 
 ## Desktop & Overlay Experience
 
-- **Frameless Custom-Topbar Window:** Left-clicking the tray icon opens a resizable desktop window (`440×580` default) with a draggable header, close-to-tray `×` control, and 8-way edge/corner resize handles. Cards automatically switch between stacked vertical rows and side-by-side horizontal columns when the window is wider than tall.
+- **Frameless Custom-Topbar Window & Remembers Layout:** Left-clicking the tray icon opens a resizable desktop window (`440×580` default) with a draggable header, close-to-tray `×` control, and 8-way edge/corner resize handles. Cards automatically switch between stacked vertical rows and side-by-side horizontal columns when the window is wider than tall. Your last window position, size, open/hidden state, and **Overlay Mode** persist across restarts (with proportional relative-coordinate fallback onto your primary screen if a side monitor is unplugged).
 - **Pixel-Locked Translucent Overlay:** Clicking **Overlay** (or toggling **Overlay Mode** in the tray menu) hides window chrome in place so gauges never shift, enables always-on-top cursor passthrough, and supports two cursor-fade modes via the footer **Dim** toggle:
   - `Dim: Away` — dims the overlay when your cursor is away and brightens on hover.
   - `Dim: Screen` — stays solid when your cursor is on another display (ideal for side monitors) and fades whenever your cursor enters the overlay's screen.

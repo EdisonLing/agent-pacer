@@ -18,6 +18,22 @@ fn default_true() -> bool {
     true
 }
 
+/// Persisted desktop window geometry, monitor-relative ratios, and visibility/overlay mode (`[window]`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowStateConfig {
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub rel_x: Option<f64>,
+    pub rel_y: Option<f64>,
+    pub rel_w: Option<f64>,
+    pub rel_h: Option<f64>,
+    pub visible: bool,
+    pub overlay_mode: bool,
+}
+
 /// User configuration stored in `config.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -39,6 +55,8 @@ pub struct AppConfig {
     pub provider_weights: BTreeMap<ProviderId, f64>,
     #[serde(default)]
     pub pacing_mode: PacingMode,
+    #[serde(default)]
+    pub window: WindowStateConfig,
     pub claude_statusline_passthrough: Option<String>,
     pub agy_statusline_passthrough: Option<String>,
 }
@@ -59,6 +77,7 @@ impl Default for AppConfig {
             enabled_providers: default_enabled_providers(),
             provider_weights: BTreeMap::new(),
             pacing_mode: PacingMode::Linear,
+            window: WindowStateConfig::default(),
             claude_statusline_passthrough: None,
             agy_statusline_passthrough: None,
         }
@@ -152,6 +171,7 @@ mod tests {
         assert!(!default_cfg.overlay_fade_on_monitor);
         assert!(default_cfg.agy_ide_watcher_enabled);
         assert_eq!(default_cfg.pacing_mode, PacingMode::Linear);
+        assert_eq!(default_cfg.window, WindowStateConfig::default());
 
         let custom = AppConfig {
             port: 48000,
@@ -160,6 +180,18 @@ mod tests {
             overlay_fade_on_monitor: true,
             agy_ide_watcher_enabled: false,
             pacing_mode: PacingMode::Smart,
+            window: WindowStateConfig {
+                x: Some(120),
+                y: Some(240),
+                width: Some(460),
+                height: Some(600),
+                rel_x: Some(0.0625),
+                rel_y: Some(0.222222),
+                rel_w: Some(0.239583),
+                rel_h: Some(0.555556),
+                visible: true,
+                overlay_mode: true,
+            },
             claude_statusline_passthrough: Some("echo ok".to_string()),
             ..AppConfig::default()
         };
@@ -185,5 +217,6 @@ mod tests {
         );
         assert!(loaded.provider_weights.is_empty());
         assert_eq!(loaded.pacing_mode, PacingMode::Linear);
+        assert_eq!(loaded.window, WindowStateConfig::default());
     }
 }

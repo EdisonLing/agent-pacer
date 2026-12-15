@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use agentpacer_core::agy_ide::active_agy_ide_backend;
-use agentpacer_core::config::AppConfig;
+use agentpacer_core::config::{AppConfig, WindowStateConfig};
 use agentpacer_core::pacing::PacingMode;
 use agentpacer_core::paths::{app_config_dir, app_data_dir, config_file_path};
 use agentpacer_core::schema::{ProviderId, ProviderStatus, QuotaWindow, UsageReport};
@@ -23,7 +23,10 @@ use chrono::{DateTime, Utc};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Emitter, LogicalSize, Manager, WindowEvent};
+use tauri::{
+    Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, PhysicalSize, Position, Size,
+    WindowEvent,
+};
 use tauri_plugin_notification::NotificationExt;
 
 struct TrayPort(u16);
@@ -62,9 +65,28 @@ struct AutoRefreshState {
     enabled: AtomicBool,
 }
 
+#[derive(Default)]
+struct WindowPersistState {
+    save_gen: AtomicU64,
+    restoring: AtomicBool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MonitorRect {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+
 #[tauri::command]
 fn server_base_url(port: tauri::State<'_, TrayPort>) -> String {
     format!("http://127.0.0.1:{}", port.0)
+}
+
+#[tauri::command]
+fn get_overlay_mode(state: tauri::State<'_, OverlayState>) -> bool {
+    state.enabled.load(Ordering::SeqCst)
 }
 
 #[tauri::command]
@@ -103,7 +125,8 @@ fn set_overlay_fade_on_monitor(app: tauri::AppHandle, enabled: bool) {
 }
 
 #[tauri::command]
-fn hide_main_window(win: tauri::WebviewWindow) {
+fn hide_main_window(app: tauri::AppHandle, win: tauri::WebviewWindow) {
+    persist_window_state_now(&app, Some(false), Some(false), true);
     let _ = win.hide();
 }
 
@@ -259,6 +282,7 @@ fn main() {
         .manage(AutoRefreshState {
             enabled: AtomicBool::new(initial_auto_refresh),
         })
+        .manage(WindowPersistState::default())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             let state = app.state::<OverlayState>();
             if state.enabled.load(Ordering::SeqCst) {
@@ -270,6 +294,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             server_base_url,
+            get_overlay_mode,
             set_overlay_mode,
             get_overlay_fade_on_monitor,
             set_overlay_fade_on_monitor,
@@ -368,6 +393,7 @@ fn main() {
                         let _ = app.emit("open-settings", ());
                     }
                     "quit" => {
+                        persist_window_state_now(app, None, None, true);
                         if let Some(win) = app.get_webview_window("main") {
                             let _ = win.destroy();
                         }
@@ -394,19 +420,57 @@ fn main() {
                 .build(app)?;
 
             if let Some(win) = app.get_webview_window("main") {
+                app.state::<WindowPersistState>()
+                    .restoring
+                    .store(true, Ordering::SeqCst);
+
+                let monitors: Vec<MonitorRect> = win
+                    .available_monitors()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|m| monitor_to_rect(&m))
+                    .collect();
+                let primary: Option<MonitorRect> = win
+                    .primary_monitor()
+                    .ok()
+                    .flatten()
+                    .map(|m| monitor_to_rect(&m));
+
+                if let Some((x, y, w, h)) =
+                    resolve_restored_window_rect(&cfg.window, &monitors, primary)
+                {
+                    let _ = win.set_size(Size::Physical(PhysicalSize::new(w, h)));
+                    let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+                }
                 sync_window_min_size(app.handle(), &win);
+
                 let win_clone = win.clone();
                 let app_handle = app.handle().clone();
                 win.on_window_event(move |event| match event {
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
+                        persist_window_state_now(&app_handle, Some(false), Some(false), true);
                         let _ = win_clone.hide();
+                    }
+                    WindowEvent::Moved(_) => {
+                        schedule_debounced_window_save(&app_handle);
                     }
                     WindowEvent::Resized(_) => {
                         sync_window_min_size(&app_handle, &win_clone);
+                        schedule_debounced_window_save(&app_handle);
                     }
                     _ => {}
                 });
+
+                if cfg.window.overlay_mode {
+                    apply_overlay_mode(app.handle(), true);
+                } else if cfg.window.visible {
+                    show_main_window(app.handle(), false);
+                }
+
+                app.state::<WindowPersistState>()
+                    .restoring
+                    .store(false, Ordering::SeqCst);
             }
 
             spawn_local_tooltip_and_alert_loop(app.handle().clone(), store.clone(), cfg.clone());
@@ -414,6 +478,209 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("error while running AgentPacer tray");
+}
+
+fn monitor_to_rect(m: &Monitor) -> MonitorRect {
+    let pos = m.position();
+    let size = m.size();
+    MonitorRect {
+        x: pos.x,
+        y: pos.y,
+        width: size.width,
+        height: size.height,
+    }
+}
+
+fn compute_relative_monitor_coords(
+    win_x: i32,
+    win_y: i32,
+    win_w: u32,
+    win_h: u32,
+    monitor: MonitorRect,
+) -> Option<(f64, f64, f64, f64)> {
+    if monitor.width == 0 || monitor.height == 0 {
+        return None;
+    }
+    let mw = f64::from(monitor.width);
+    let mh = f64::from(monitor.height);
+    let round6 = |v: f64| (v * 1_000_000.0).round() / 1_000_000.0;
+    Some((
+        round6(f64::from(win_x - monitor.x) / mw),
+        round6(f64::from(win_y - monitor.y) / mh),
+        round6(f64::from(win_w) / mw),
+        round6(f64::from(win_h) / mh),
+    ))
+}
+
+fn visible_overlap_area(
+    win_x: i32,
+    win_y: i32,
+    win_w: u32,
+    win_h: u32,
+    monitors: &[MonitorRect],
+) -> u64 {
+    let wx1 = i64::from(win_x);
+    let wy1 = i64::from(win_y);
+    let wx2 = wx1 + i64::from(win_w);
+    let wy2 = wy1 + i64::from(win_h);
+
+    let mut area: u64 = 0;
+    for m in monitors {
+        let mx1 = i64::from(m.x);
+        let my1 = i64::from(m.y);
+        let mx2 = mx1 + i64::from(m.width);
+        let my2 = my1 + i64::from(m.height);
+
+        let ix1 = wx1.max(mx1);
+        let iy1 = wy1.max(my1);
+        let ix2 = wx2.min(mx2);
+        let iy2 = wy2.min(my2);
+        if ix2 > ix1 && iy2 > iy1 {
+            area += (ix2 - ix1) as u64 * (iy2 - iy1) as u64;
+        }
+    }
+    area
+}
+
+fn resolve_restored_window_rect(
+    saved: &WindowStateConfig,
+    monitors: &[MonitorRect],
+    primary: Option<MonitorRect>,
+) -> Option<(i32, i32, u32, u32)> {
+    if let (Some(x), Some(y), Some(w), Some(h)) = (saved.x, saved.y, saved.width, saved.height)
+        && w >= 120
+        && h >= 100
+    {
+        let total = u64::from(w) * u64::from(h);
+        if visible_overlap_area(x, y, w, h, monitors) * 2 >= total {
+            return Some((x, y, w, h));
+        }
+    }
+
+    let pm = primary.or_else(|| monitors.first().copied())?;
+    if pm.width == 0 || pm.height == 0 {
+        return None;
+    }
+
+    if let (Some(rx), Some(ry), Some(rw), Some(rh)) =
+        (saved.rel_x, saved.rel_y, saved.rel_w, saved.rel_h)
+        && rx.is_finite()
+        && ry.is_finite()
+        && rw.is_finite()
+        && rh.is_finite()
+        && rw > 0.0
+        && rh > 0.0
+    {
+        let min_w = 240u32.min(pm.width);
+        let min_h = 150u32.min(pm.height);
+        let w = ((rw * f64::from(pm.width)).round() as u32).clamp(min_w, pm.width);
+        let h = ((rh * f64::from(pm.height)).round() as u32).clamp(min_h, pm.height);
+        let max_x = pm.x + pm.width.saturating_sub(w) as i32;
+        let max_y = pm.y + pm.height.saturating_sub(h) as i32;
+        let x = (pm.x + (rx * f64::from(pm.width)).round() as i32).clamp(pm.x, max_x);
+        let y = (pm.y + (ry * f64::from(pm.height)).round() as i32).clamp(pm.y, max_y);
+        return Some((x, y, w, h));
+    }
+
+    if let (Some(sw), Some(sh)) = (saved.width, saved.height)
+        && sw >= 120
+        && sh >= 100
+    {
+        let w = sw.clamp(240u32.min(pm.width), pm.width);
+        let h = sh.clamp(150u32.min(pm.height), pm.height);
+        let x = pm.x + (pm.width.saturating_sub(w) / 2) as i32;
+        let y = pm.y + (pm.height.saturating_sub(h) / 2) as i32;
+        return Some((x, y, w, h));
+    }
+
+    None
+}
+
+fn capture_window_geometry(win: &tauri::WebviewWindow, target: &mut WindowStateConfig) {
+    if win.is_minimized().unwrap_or(false) || !win.is_visible().unwrap_or(false) {
+        return;
+    }
+    let (Ok(pos), Ok(size)) = (win.outer_position(), win.inner_size()) else {
+        return;
+    };
+    if pos.x <= -30_000 || pos.y <= -30_000 || size.width < 120 || size.height < 100 {
+        return;
+    }
+
+    target.x = Some(pos.x);
+    target.y = Some(pos.y);
+    target.width = Some(size.width);
+    target.height = Some(size.height);
+
+    if let Ok(Some(mon)) = win.current_monitor()
+        && let Some((rx, ry, rw, rh)) = compute_relative_monitor_coords(
+            pos.x,
+            pos.y,
+            size.width,
+            size.height,
+            monitor_to_rect(&mon),
+        )
+    {
+        target.rel_x = Some(rx);
+        target.rel_y = Some(ry);
+        target.rel_w = Some(rw);
+        target.rel_h = Some(rh);
+    }
+}
+
+fn persist_window_state_now(
+    app: &tauri::AppHandle,
+    visible_override: Option<bool>,
+    overlay_override: Option<bool>,
+    capture_geom: bool,
+) {
+    if app
+        .state::<WindowPersistState>()
+        .restoring
+        .load(Ordering::SeqCst)
+    {
+        return;
+    }
+
+    let cfg_path = config_file_path(&app_config_dir());
+    let Ok(mut cfg) = AppConfig::load_from(&cfg_path) else {
+        return;
+    };
+
+    if let Some(win) = app.get_webview_window("main") {
+        if capture_geom {
+            capture_window_geometry(&win, &mut cfg.window);
+        }
+        cfg.window.visible = visible_override.unwrap_or_else(|| win.is_visible().unwrap_or(false));
+    } else if let Some(v) = visible_override {
+        cfg.window.visible = v;
+    }
+
+    cfg.window.overlay_mode = overlay_override
+        .unwrap_or_else(|| app.state::<OverlayState>().enabled.load(Ordering::SeqCst));
+
+    let _ = cfg.save_to(&cfg_path);
+}
+
+fn schedule_debounced_window_save(app: &tauri::AppHandle) {
+    let persist = app.state::<WindowPersistState>();
+    if persist.restoring.load(Ordering::SeqCst) {
+        return;
+    }
+    let target_gen = persist.save_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        if app_handle
+            .state::<WindowPersistState>()
+            .save_gen
+            .load(Ordering::SeqCst)
+            != target_gen
+        {
+            return;
+        }
+        persist_window_state_now(&app_handle, None, None, true);
+    });
 }
 
 fn show_main_window(app: &tauri::AppHandle, force_refresh: bool) {
@@ -424,6 +691,7 @@ fn show_main_window(app: &tauri::AppHandle, force_refresh: bool) {
     let _ = win.unminimize();
     let _ = win.show();
     let _ = win.set_focus();
+    persist_window_state_now(app, Some(true), Some(false), true);
     if force_refresh {
         let _ = app.emit("tray-force-refresh", ());
     } else if was_hidden {
@@ -462,6 +730,8 @@ fn apply_overlay_mode(app: &tauri::AppHandle, enabled: bool) {
             let _ = win.set_focus();
         }
     }
+
+    persist_window_state_now(app, Some(true), Some(enabled), true);
 
     let _ = app.emit("overlay-changed", enabled);
     if enabled {
@@ -866,6 +1136,7 @@ fn build_tray_tooltip(report: &UsageReport) -> String {
 mod tests {
     use std::collections::HashSet;
 
+    use agentpacer_core::config::WindowStateConfig;
     use agentpacer_core::schema::{
         Freshness, ProviderId, ProviderReport, ProviderStatus, QuotaWindow, SCHEMA_VERSION,
         UsageReport,
@@ -873,8 +1144,9 @@ mod tests {
     use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 
     use super::{
-        build_tray_tooltip, collect_reset_auto_refresh_providers, compute_dynamic_min_size,
-        compute_overlay_solid_state, is_cursor_inside_rect,
+        MonitorRect, build_tray_tooltip, collect_reset_auto_refresh_providers,
+        compute_dynamic_min_size, compute_overlay_solid_state, compute_relative_monitor_coords,
+        is_cursor_inside_rect, resolve_restored_window_rect,
     };
 
     #[test]
@@ -1102,5 +1374,87 @@ mod tests {
             side_monitor,
             true
         ));
+    }
+
+    #[test]
+    fn restored_window_rect_keeps_connected_monitor_and_scales_proportionally_on_fallback() {
+        let primary_1080 = MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let side_1080 = MonitorRect {
+            x: -1920,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let primary_4k = MonitorRect {
+            x: 0,
+            y: 0,
+            width: 3840,
+            height: 2160,
+        };
+
+        // Window placed on left side 1080p monitor at offset (+1600, +660) with size 300x400.
+        let (rx, ry, rw, rh) =
+            compute_relative_monitor_coords(-320, 660, 300, 400, side_1080).unwrap();
+        let saved = WindowStateConfig {
+            x: Some(-320),
+            y: Some(660),
+            width: Some(300),
+            height: Some(400),
+            rel_x: Some(rx),
+            rel_y: Some(ry),
+            rel_w: Some(rw),
+            rel_h: Some(rh),
+            visible: true,
+            overlay_mode: true,
+        };
+
+        // 1. Side monitor still connected -> exact saved coordinates restored.
+        assert_eq!(
+            resolve_restored_window_rect(&saved, &[primary_1080, side_1080], Some(primary_1080)),
+            Some((-320, 660, 300, 400))
+        );
+
+        // 2. Side monitor unplugged, primary is same 1080p resolution -> same relative spot & size.
+        assert_eq!(
+            resolve_restored_window_rect(&saved, &[primary_1080], Some(primary_1080)),
+            Some((1600, 660, 300, 400))
+        );
+
+        // 3. Side monitor unplugged, primary is 4K -> scales proportionally (2x on each axis).
+        assert_eq!(
+            resolve_restored_window_rect(&saved, &[primary_4k], Some(primary_4k)),
+            Some((3200, 1320, 600, 800))
+        );
+
+        // 4. Unplugged large monitor falling back to compact display clamps safely inside bounds.
+        let small_primary = MonitorRect {
+            x: 0,
+            y: 0,
+            width: 800,
+            height: 600,
+        };
+        let offscreen = WindowStateConfig {
+            x: Some(4000),
+            y: Some(2000),
+            width: Some(700),
+            height: Some(500),
+            rel_x: Some(0.95),
+            rel_y: Some(0.95),
+            rel_w: Some(0.6),
+            rel_h: Some(0.5),
+            visible: true,
+            overlay_mode: false,
+        };
+        let (fx, fy, fw, fh) =
+            resolve_restored_window_rect(&offscreen, &[small_primary], Some(small_primary))
+                .unwrap();
+        assert_eq!((fw, fh), (480, 300));
+        assert!(fx >= 0 && fx + fw as i32 <= 800);
+        assert!(fy >= 0 && fy + fh as i32 <= 600);
     }
 }
