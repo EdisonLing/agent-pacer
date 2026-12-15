@@ -29,17 +29,25 @@
 
 ```text
 agentpacer/
-├── .github/workflows/ci.yml   # Rust fmt/clippy/test + gitleaks + PII/path hygiene scan
+├── .github/workflows/         # CI (fmt/clippy/test/gitleaks/hygiene) & Windows release workflow
 ├── crates/
 │   ├── agentpacer-core/       # Normalized v1 schema, timing, store, refresh, provider adapters
 │   ├── agentpacer-server/     # Loopback axum HTTP/SSE server and file watchers
 │   ├── agentpacer-cli/        # Pure-Rust CLI entrypoint (`agentpacer`)
 │   └── agentpacer-tray/       # Standalone tray-launched desktop app (`agentpacer-tray`)
 ├── docs/SPEC.md               # Technical specification (v0.2)
-├── scripts/check-hygiene.py   # Secret, PII, and local-path hygiene scanner
+├── scripts/                   # Hygiene scanner & third-party notices generator
 ├── tests/fixtures/            # Synthetic anonymized test fixtures only
 └── ui/                        # Minimal desktop UI assets (`index.html`, `styles.css`, `app.js`)
 ```
+
+## Portable Windows Release
+
+If downloading a prebuilt Windows portable `.zip` release instead of building from source:
+
+- **Keep both executables together in a permanent folder:** Extract **both** `agentpacer-tray.exe` and `agentpacer.exe` into a permanent directory (for example `%LOCALAPPDATA%\Programs\AgentPacer\`) *before* enabling live hooks or **Start on Login**, because hook commands and the startup registry entry store the executable path at setup time.
+- **First launch & auto-detection:** Opening `agentpacer-tray.exe` for the first time shows the dashboard window immediately, auto-detects installed tools (`claude`, `codex`, `agy`), and persists initial defaults in `config.toml`. If you install a new agent CLI later while AgentPacer is running, restart AgentPacer so its file watcher attaches.
+- **SmartScreen, Smart App Control & WebView2:** Release binaries are currently unsigned. Windows SmartScreen may ask for confirmation on first launch (**More info -> Run anyway**), while Windows 11 systems with **Smart App Control (SAC)** enforced block unsigned executables. Requires Microsoft Edge WebView2 Runtime (preinstalled on Windows 11 and most updated Windows 10 systems). Each release archive also bundles `THIRD_PARTY_NOTICES.txt` covering open-source Rust/Tauri dependencies.
 
 ## Quick Start
 

@@ -1,0 +1,110 @@
+name: Release (Windows Portable)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Preview archive tag label (no GitHub Release is published on manual dispatch)"
+        required: false
+        default: "v0.1.0-preview"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows x86_64 Portable Archive
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run repository PII and path hygiene check
+        run: python scripts/check-hygiene.py
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Build release binaries
+        run: cargo build --release -p agentpacer-cli -p agentpacer-tray
+
+      - name: Stage portable Windows archive and checksums
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $version = if ($env:GITHUB_REF -like "refs/tags/*") {
+            $env:GITHUB_REF_NAME
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $env:INPUT_TAG.Trim()
+          } else {
+            "v0.1.0-preview"
+          }
+          $safeVersion = ($version -replace '[^A-Za-z0-9._-]', '-')
+          $zipName = "agentpacer-$safeVersion-windows-x86_64.zip"
+
+          $stage = "release-stage"
+          $dist = "dist"
+          New-Item -ItemType Directory -Force -Path $stage, $dist | Out-Null
+
+          Copy-Item "target/release/agentpacer-tray.exe" -Destination "$stage/agentpacer-tray.exe" -Force
+          Copy-Item "target/release/agentpacer.exe" -Destination "$stage/agentpacer.exe" -Force
+          Copy-Item "README.md" -Destination "$stage/README.md" -Force
+          Copy-Item "SECURITY.md" -Destination "$stage/SECURITY.md" -Force
+
+          python scripts/generate-third-party-notices.py --filter-platform x86_64-pc-windows-msvc --output "$stage/THIRD_PARTY_NOTICES.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          foreach ($required in @("agentpacer-tray.exe", "agentpacer.exe", "THIRD_PARTY_NOTICES.txt")) {
+            if (-not (Test-Path "$stage/$required")) {
+              throw "Missing required staged release file: $required"
+            }
+          }
+
+          $zipPath = "$dist/$zipName"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zipPath -Force
+
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Path "$dist/SHA256SUMS.txt" -Value "$hash  $zipName" -Encoding ascii
+
+          "RELEASE_VERSION=$safeVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "ZIP_PATH=$zipPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: agentpacer-windows-x86_64
+          path: dist/*
+
+      - name: Create Draft GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = @(
+            "## Portable Windows Release ($env:RELEASE_VERSION)"
+            ""
+            "### Installation & First Run"
+            "1. Extract **both** ``agentpacer-tray.exe`` and ``agentpacer.exe`` together into a permanent folder (for example ``%LOCALAPPDATA%\Programs\AgentPacer\``) **before** enabling live hooks or **Start on Login**, because hook commands and the startup registry entry store the executable path at setup time."
+            "2. Double-click ``agentpacer-tray.exe`` to open AgentPacer. Enabled vendors and live hooks are filtered automatically to the tools detected on your machine."
+            "3. If you install a new agent CLI (Claude Code, Codex, or Antigravity) while AgentPacer is already running, restart AgentPacer so its file watcher attaches."
+            ""
+            "### Windows Requirements & Security Prompts"
+            "- **Unsigned binaries (SmartScreen / Smart App Control):** This release is unsigned. Windows SmartScreen may show a warning on first launch (**More info -> Run anyway**). Windows 11 machines with **Smart App Control (SAC)** enforced block unsigned third-party executables and cannot run standalone GitHub Release binaries while SAC is enabled."
+            "- **WebView2 Runtime:** Requires Microsoft Edge WebView2 Runtime (preinstalled on Windows 11 and most updated Windows 10 systems)."
+          ) -join "`n"
+          gh release create "$env:RELEASE_VERSION" `
+            --draft `
+            --title "AgentPacer $env:RELEASE_VERSION" `
+            --notes $notes `
+            "$env:ZIP_PATH" `
+            "dist/SHA256SUMS.txt"
