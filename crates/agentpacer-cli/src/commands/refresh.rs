@@ -31,15 +31,19 @@ pub fn run(provider: Option<ProviderId>, force: bool, json: bool) -> i32 {
     let mgr = RefreshManager::from_config(store, &cfg);
 
     let targets = provider.map(|p| vec![p]);
-    let report =
-        match rt.block_on(mgr.refresh_with_options(targets, mode, &enabled, &cfg.provider_weights))
-        {
-            Ok((report, _updated)) => report,
-            Err(err) => {
-                eprintln!("Refresh failed: {err}");
-                return 1;
-            }
-        };
+    let report = match rt.block_on(mgr.refresh_with_pacing(
+        targets,
+        mode,
+        &enabled,
+        &cfg.provider_weights,
+        cfg.pacing_mode,
+    )) {
+        Ok((report, _updated)) => report,
+        Err(err) => {
+            eprintln!("Refresh failed: {err}");
+            return 1;
+        }
+    };
 
     if json {
         match serde_json::to_string_pretty(&report) {

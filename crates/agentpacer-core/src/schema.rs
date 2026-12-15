@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::pacing::{GlobalPacing, WindowPacing};
+use crate::pacing::{GlobalPacing, PacingMode, WindowPacing};
 
 /// Current normalized report schema version.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -105,6 +105,8 @@ pub struct UsageReport {
     pub schema_version: u32,
     pub generated_at: DateTime<Utc>,
     pub providers: Vec<ProviderReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pacing_mode: Option<PacingMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub global_pacing: Option<GlobalPacing>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

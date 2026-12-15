@@ -1,4 +1,4 @@
-//! Linear pacing math, staggered-reset global weekly pool aggregation, and smart provider ranking.
+//! Pacing math (linear & pool-conserving smart weekly), global weekly pool aggregation, and ranking.
 
 use std::collections::BTreeMap;
 
@@ -8,6 +8,36 @@ use serde::{Deserialize, Serialize};
 use crate::schema::{
     Freshness, ProviderId, ProviderReport, ProviderStatus, QuotaWindow, SCHEMA_VERSION, UsageReport,
 };
+
+/// Weekly pacing target calculation strategy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PacingMode {
+    /// Independent even linear burn across each window.
+    #[default]
+    Linear,
+    /// Pool-conserving urgency-weighted weekly targets (5h windows remain linear).
+    Smart,
+}
+
+impl PacingMode {
+    pub fn from_str_id(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "linear" => Some(Self::Linear),
+            "smart" => Some(Self::Smart),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for PacingMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Linear => f.write_str("linear"),
+            Self::Smart => f.write_str("smart"),
+        }
+    }
+}
 
 /// Minimum percentage remaining required by default on both `5h` and `7d` windows.
 pub const MIN_PRIORITY_REMAINING_PCT: f64 = 5.0;
@@ -107,6 +137,8 @@ pub struct RecommendationReport {
     pub schema_version: u32,
     pub generated_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pacing_mode: Option<PacingMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended: Option<ProviderId>,
     pub reason: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -186,29 +218,141 @@ pub fn compute_window_pacing(
 
 /// Select the primary `(5h, 7d)` windows for a provider (ignoring Antigravity's optional `claude_gpt` pool).
 pub(crate) fn primary_windows(p: &ProviderReport) -> (Option<&QuotaWindow>, Option<&QuotaWindow>) {
-    let candidates: Vec<&QuotaWindow> = match p.provider {
-        ProviderId::Agy => p
-            .windows
-            .iter()
-            .filter(|w| w.model_group.as_deref() != Some("claude_gpt"))
-            .collect(),
-        _ => {
-            let ungrouped: Vec<&QuotaWindow> = p
-                .windows
-                .iter()
-                .filter(|w| w.model_group.is_none())
-                .collect();
-            if ungrouped.is_empty() {
-                p.windows.iter().collect()
+    let (i5h, i7d) = primary_window_indices(p);
+    (i5h.map(|i| &p.windows[i]), i7d.map(|i| &p.windows[i]))
+}
+
+fn primary_window_indices(p: &ProviderReport) -> (Option<usize>, Option<usize>) {
+    let mut c5h = None;
+    let mut c7d = None;
+    let has_ungrouped =
+        p.provider != ProviderId::Agy && p.windows.iter().any(|w| w.model_group.is_none());
+
+    for (idx, w) in p.windows.iter().enumerate() {
+        let eligible = match p.provider {
+            ProviderId::Agy => w.model_group.as_deref() != Some("claude_gpt"),
+            _ if has_ungrouped => w.model_group.is_none(),
+            _ => true,
+        };
+        if !eligible {
+            continue;
+        }
+        if c5h.is_none() && w.name == "5h" {
+            c5h = Some(idx);
+        } else if c7d.is_none() && w.name == "7d" {
+            c7d = Some(idx);
+        }
+    }
+
+    (c5h, c7d)
+}
+
+/// Redistribute total weekly expected usage across active enabled providers weighted by
+/// elapsed urgency (`weight * elapsed_fraction^2`) with water-filling `[0, 100]` clamps.
+///
+/// Leaves all `5h` windows untouched (linear) and collapses to linear when fewer than
+/// two active weekly providers exist or reset schedules are identical.
+pub fn apply_smart_weekly_pacing(
+    providers: &mut [ProviderReport],
+    weights: &BTreeMap<ProviderId, f64>,
+) {
+    struct ActiveWeekly {
+        prov_idx: usize,
+        win_idx: usize,
+        weight: f64,
+        linear_used: f64,
+        urgency: f64,
+        allocated_used: f64,
+        capped: bool,
+    }
+
+    let mut active: Vec<ActiveWeekly> = Vec::new();
+    for (prov_idx, p) in providers.iter().enumerate() {
+        if p.status == ProviderStatus::Unavailable {
+            continue;
+        }
+        let (_, Some(win_idx)) = primary_window_indices(p) else {
+            continue;
+        };
+        let w = &p.windows[win_idx];
+        if w.reset_passed || w.resets_at.is_none() {
+            continue;
+        }
+        let Some(ref lin_pacing) = w.pacing else {
+            continue;
+        };
+        let weight = weights
+            .get(&p.provider)
+            .copied()
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(1.0);
+        let linear_used = (100.0 - lin_pacing.expected_remaining_pct).clamp(0.0, 100.0);
+        let elapsed_frac = linear_used / 100.0;
+        let urgency = weight * elapsed_frac * elapsed_frac;
+
+        active.push(ActiveWeekly {
+            prov_idx,
+            win_idx,
+            weight,
+            linear_used,
+            urgency,
+            allocated_used: linear_used,
+            capped: false,
+        });
+    }
+
+    if active.len() < 2 {
+        return;
+    }
+
+    let total_pool_used: f64 = active.iter().map(|a| a.weight * a.linear_used).sum();
+    let total_urgency: f64 = active.iter().map(|a| a.urgency).sum();
+    if total_pool_used <= 0.0 || total_urgency <= 0.0 {
+        return;
+    }
+
+    let mut remaining_budget = total_pool_used;
+    for _ in 0..active.len() {
+        let uncapped_urgency: f64 = active.iter().filter(|a| !a.capped).map(|a| a.urgency).sum();
+        if uncapped_urgency <= 0.0 {
+            break;
+        }
+
+        let mut capped_any = false;
+        for item in &mut active {
+            if item.capped {
+                continue;
+            }
+            let tentative_used = remaining_budget * (item.urgency / uncapped_urgency) / item.weight;
+            if tentative_used >= 100.0 {
+                item.allocated_used = 100.0;
+                item.capped = true;
+                remaining_budget -= item.weight * 100.0;
+                capped_any = true;
             } else {
-                ungrouped
+                item.allocated_used = tentative_used.max(0.0);
             }
         }
-    };
 
-    let w5h = candidates.iter().copied().find(|w| w.name == "5h");
-    let w7d = candidates.iter().copied().find(|w| w.name == "7d");
-    (w5h, w7d)
+        if !capped_any {
+            break;
+        }
+    }
+
+    for item in active {
+        let win = &mut providers[item.prov_idx].windows[item.win_idx];
+        let expected = round2((100.0 - item.allocated_used).clamp(0.0, 100.0));
+        let rem = win.remaining_pct.clamp(0.0, 100.0);
+        let delta = round2(rem - expected);
+        let ratio = safe_pace_ratio(rem, expected);
+        let status = classify_pace(rem, delta);
+        win.pacing = Some(WindowPacing {
+            expected_remaining_pct: expected,
+            pace_delta_pct: delta,
+            available_pace_ratio: Some(ratio),
+            status,
+        });
+    }
 }
 
 /// Compute global weekly pacing across all available providers in `providers`, accounting for
@@ -488,6 +632,7 @@ pub fn recommend_providers(report: &UsageReport, opts: &RecommendOptions) -> Rec
     RecommendationReport {
         schema_version: SCHEMA_VERSION,
         generated_at: report.generated_at,
+        pacing_mode: report.pacing_mode,
         recommended,
         reason,
         burnable_weekly_pct,
@@ -675,6 +820,7 @@ mod tests {
                     error: None,
                 },
             ],
+            pacing_mode: None,
             global_pacing: None,
             recommended: None,
         };
@@ -692,5 +838,282 @@ mod tests {
         );
         assert_eq!(strict.recommended, Some(ProviderId::Claude));
         assert!(!strict.ranked[1].eligible);
+    }
+
+    #[test]
+    fn smart_weekly_pacing_conserves_total_pool_and_increases_ambition_for_soonest_reset() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 14, 12, 0, 0).unwrap();
+        let mut providers = vec![
+            // Agy: 1d left (~14.29% linear expected), 5h also present to verify 5h stays linear
+            ProviderReport {
+                provider: ProviderId::Agy,
+                status: ProviderStatus::Ok,
+                freshness: Freshness::Live,
+                source: None,
+                observed_at: Some(now),
+                stale_seconds: Some(0),
+                windows: vec![
+                    mk_win(
+                        "5h",
+                        Some("gemini"),
+                        50.0,
+                        Some(now + chrono::Duration::minutes(150)),
+                        now,
+                        false,
+                    ),
+                    mk_win(
+                        "7d",
+                        Some("gemini"),
+                        40.0,
+                        Some(now + chrono::Duration::days(1)),
+                        now,
+                        false,
+                    ),
+                ],
+                error: None,
+            },
+            // Claude: 4d left (~57.14% linear expected)
+            ProviderReport {
+                provider: ProviderId::Claude,
+                status: ProviderStatus::Ok,
+                freshness: Freshness::Live,
+                source: None,
+                observed_at: Some(now),
+                stale_seconds: Some(0),
+                windows: vec![mk_win(
+                    "7d",
+                    None,
+                    60.0,
+                    Some(now + chrono::Duration::days(4)),
+                    now,
+                    false,
+                )],
+                error: None,
+            },
+            // Codex: 6.5d left (~92.86% linear expected)
+            ProviderReport {
+                provider: ProviderId::Codex,
+                status: ProviderStatus::Ok,
+                freshness: Freshness::Live,
+                source: None,
+                observed_at: Some(now),
+                stale_seconds: Some(0),
+                windows: vec![mk_win(
+                    "7d",
+                    None,
+                    90.0,
+                    Some(now + chrono::Duration::hours(156)),
+                    now,
+                    false,
+                )],
+                error: None,
+            },
+        ];
+
+        let linear_global = compute_global_pacing(&providers, &BTreeMap::new()).unwrap();
+        let agy_5h_linear = providers[0].windows[0]
+            .pacing
+            .as_ref()
+            .unwrap()
+            .expected_remaining_pct;
+        let agy_lin = providers[0].windows[1]
+            .pacing
+            .as_ref()
+            .unwrap()
+            .expected_remaining_pct;
+        let codex_lin = providers[2].windows[0]
+            .pacing
+            .as_ref()
+            .unwrap()
+            .expected_remaining_pct;
+
+        apply_smart_weekly_pacing(&mut providers, &BTreeMap::new());
+        let smart_global = compute_global_pacing(&providers, &BTreeMap::new()).unwrap();
+
+        // Total pool expectation is conserved across smart redistribution.
+        assert!(
+            (linear_global.expected_remaining_pct - smart_global.expected_remaining_pct).abs()
+                <= 0.05
+        );
+        // 5h window stays linear.
+        assert_eq!(
+            providers[0].windows[0]
+                .pacing
+                .as_ref()
+                .unwrap()
+                .expected_remaining_pct,
+            agy_5h_linear
+        );
+        // Expiring vendor (Agy, 1d left) expects fewer % remaining; freshly reset (Codex, 6.5d) expects more % remaining.
+        let agy_smart = providers[0].windows[1]
+            .pacing
+            .as_ref()
+            .unwrap()
+            .expected_remaining_pct;
+        let codex_smart = providers[2].windows[0]
+            .pacing
+            .as_ref()
+            .unwrap()
+            .expected_remaining_pct;
+        assert!(
+            agy_smart < agy_lin,
+            "agy_smart={agy_smart} agy_lin={agy_lin}"
+        );
+        assert!(
+            codex_smart > codex_lin,
+            "codex_smart={codex_smart} codex_lin={codex_lin}"
+        );
+    }
+
+    #[test]
+    fn smart_weekly_pacing_waterfills_clamped_vendors_and_collapses_on_ties() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 14, 12, 0, 0).unwrap();
+        // Extreme stagger: vendor A has 12h left (linear used ~92.86%), vendor B has 1d left (used ~85.71%), vendor C has 6.5d left.
+        let mut extreme = vec![
+            ProviderReport {
+                provider: ProviderId::Agy,
+                status: ProviderStatus::Ok,
+                freshness: Freshness::Live,
+                source: None,
+                observed_at: Some(now),
+                stale_seconds: Some(0),
+                windows: vec![mk_win(
+                    "7d",
+                    Some("gemini"),
+                    20.0,
+                    Some(now + chrono::Duration::hours(12)),
+                    now,
+                    false,
+                )],
+                error: None,
+            },
+            ProviderReport {
+                provider: ProviderId::Claude,
+                status: ProviderStatus::Ok,
+                freshness: Freshness::Live,
+                source: None,
+                observed_at: Some(now),
+                stale_seconds: Some(0),
+                windows: vec![mk_win(
+                    "7d",
+                    None,
+                    30.0,
+                    Some(now + chrono::Duration::days(1)),
+                    now,
+                    false,
+                )],
+                error: None,
+            },
+            ProviderReport {
+                provider: ProviderId::Codex,
+                status: ProviderStatus::Ok,
+                freshness: Freshness::Live,
+                source: None,
+                observed_at: Some(now),
+                stale_seconds: Some(0),
+                windows: vec![mk_win(
+                    "7d",
+                    None,
+                    95.0,
+                    Some(now + chrono::Duration::days(3)),
+                    now,
+                    false,
+                )],
+                error: None,
+            },
+        ];
+
+        let lin_pool = compute_global_pacing(&extreme, &BTreeMap::new()).unwrap();
+        apply_smart_weekly_pacing(&mut extreme, &BTreeMap::new());
+        let smart_pool = compute_global_pacing(&extreme, &BTreeMap::new()).unwrap();
+        assert_eq!(
+            extreme[0].windows[0]
+                .pacing
+                .as_ref()
+                .unwrap()
+                .expected_remaining_pct,
+            0.0
+        );
+        assert!(
+            (lin_pool.expected_remaining_pct - smart_pool.expected_remaining_pct).abs() <= 0.05
+        );
+
+        // Identical reset times collapse cleanly to linear.
+        let mut tied = vec![
+            ProviderReport {
+                provider: ProviderId::Claude,
+                status: ProviderStatus::Ok,
+                freshness: Freshness::Live,
+                source: None,
+                observed_at: Some(now),
+                stale_seconds: Some(0),
+                windows: vec![mk_win(
+                    "7d",
+                    None,
+                    60.0,
+                    Some(now + chrono::Duration::days(3)),
+                    now,
+                    false,
+                )],
+                error: None,
+            },
+            ProviderReport {
+                provider: ProviderId::Codex,
+                status: ProviderStatus::Ok,
+                freshness: Freshness::Live,
+                source: None,
+                observed_at: Some(now),
+                stale_seconds: Some(0),
+                windows: vec![mk_win(
+                    "7d",
+                    None,
+                    40.0,
+                    Some(now + chrono::Duration::days(3)),
+                    now,
+                    false,
+                )],
+                error: None,
+            },
+        ];
+        let claude_lin = tied[0].windows[0]
+            .pacing
+            .as_ref()
+            .unwrap()
+            .expected_remaining_pct;
+        apply_smart_weekly_pacing(&mut tied, &BTreeMap::new());
+        assert_eq!(
+            tied[0].windows[0]
+                .pacing
+                .as_ref()
+                .unwrap()
+                .expected_remaining_pct,
+            claude_lin
+        );
+
+        // Recommend updates to reflect Smart weekly pace ratio.
+        let report = UsageReport {
+            schema_version: SCHEMA_VERSION,
+            generated_at: now,
+            pacing_mode: Some(PacingMode::Smart),
+            global_pacing: Some(smart_pool),
+            recommended: None,
+            providers: extreme
+                .into_iter()
+                .map(|mut p| {
+                    p.windows.push(mk_win(
+                        "5h",
+                        (p.provider == ProviderId::Agy).then_some("gemini"),
+                        80.0,
+                        Some(now + chrono::Duration::hours(3)),
+                        now,
+                        false,
+                    ));
+                    p
+                })
+                .collect(),
+        };
+        let rec = recommend_providers(&report, &RecommendOptions::default());
+        assert_eq!(rec.pacing_mode, Some(PacingMode::Smart));
+        assert_eq!(rec.recommended, Some(ProviderId::Agy));
     }
 }

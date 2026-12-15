@@ -1,4 +1,5 @@
 use agentpacer_core::config::AppConfig;
+use agentpacer_core::pacing::PacingMode;
 use agentpacer_core::paths::{app_config_dir, app_data_dir, codex_sessions_dir, config_file_path};
 use agentpacer_core::providers::codex::read_latest_codex_rollout;
 use agentpacer_core::refresh::{RefreshManager, RefreshMode};
@@ -27,11 +28,12 @@ pub fn run(json: bool, filter: Option<ProviderId>, refresh: bool) -> i32 {
         };
         let mgr = RefreshManager::from_config(store, &cfg);
         let targets = filter.map(|p| vec![p]);
-        return match rt.block_on(mgr.refresh_with_options(
+        return match rt.block_on(mgr.refresh_with_pacing(
             targets,
             RefreshMode::Auto,
             &enabled,
             &cfg.provider_weights,
+            cfg.pacing_mode,
         )) {
             Ok((report, _)) => emit_report(&report, json),
             Err(err) => {
@@ -57,8 +59,13 @@ pub fn run(json: bool, filter: Option<ProviderId>, refresh: bool) -> i32 {
         }
     };
 
-    let report =
-        state.to_usage_report_with_options(Utc::now(), filter, &enabled, &cfg.provider_weights);
+    let report = state.to_usage_report_with_pacing(
+        Utc::now(),
+        filter,
+        &enabled,
+        &cfg.provider_weights,
+        cfg.pacing_mode,
+    );
     emit_report(&report, json)
 }
 
@@ -93,8 +100,13 @@ pub fn print_table(report: &UsageReport) {
 
     if let Some(gp) = &report.global_pacing {
         let sign = if gp.pace_delta_pct >= 0.0 { "+" } else { "" };
+        let mode_tag = if report.pacing_mode == Some(PacingMode::Smart) {
+            " [smart]"
+        } else {
+            ""
+        };
         println!(
-            "\nGlobal 7d pool: {:.1}% left vs {:.1}% target ({}{:.1}% pace)",
+            "\nGlobal 7d pool{mode_tag}: {:.1}% left vs {:.1}% target ({}{:.1}% pace)",
             gp.actual_remaining_pct, gp.expected_remaining_pct, sign, gp.pace_delta_pct
         );
     }

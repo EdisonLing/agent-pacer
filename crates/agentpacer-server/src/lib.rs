@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use agentpacer_core::config::AppConfig;
 use agentpacer_core::error::CoreError;
-use agentpacer_core::pacing::{RecommendOptions, recommend_providers};
+use agentpacer_core::pacing::{PacingMode, RecommendOptions, recommend_providers};
 use agentpacer_core::paths::codex_sessions_dir;
 use agentpacer_core::providers::codex::read_latest_codex_rollout;
 use agentpacer_core::refresh::{ProviderRunner, RefreshManager, RefreshMode};
@@ -59,6 +59,7 @@ pub struct ServerConfig {
     pub allowed_origins: Vec<String>,
     pub enabled_providers: Vec<ProviderId>,
     pub provider_weights: BTreeMap<ProviderId, f64>,
+    pub pacing_mode: PacingMode,
     pub agy_ide_watcher_enabled: bool,
     pub config_path: Option<PathBuf>,
 }
@@ -73,6 +74,7 @@ impl Default for ServerConfig {
             allowed_origins: Vec::new(),
             enabled_providers: ALL_PROVIDERS.to_vec(),
             provider_weights: BTreeMap::new(),
+            pacing_mode: PacingMode::Linear,
             agy_ide_watcher_enabled: true,
             config_path: None,
         }
@@ -89,6 +91,7 @@ impl From<&AppConfig> for ServerConfig {
             allowed_origins: cfg.allowed_origins.clone(),
             enabled_providers: cfg.effective_enabled_providers(),
             provider_weights: cfg.provider_weights.clone(),
+            pacing_mode: cfg.pacing_mode,
             agy_ide_watcher_enabled: cfg.agy_ide_watcher_enabled,
             config_path: None,
         }
@@ -140,18 +143,33 @@ impl AppState {
         }
     }
 
-    pub fn active_enabled_and_weights(&self) -> (Vec<ProviderId>, BTreeMap<ProviderId, f64>) {
+    pub fn active_report_options(
+        &self,
+    ) -> (Vec<ProviderId>, BTreeMap<ProviderId, f64>, PacingMode) {
         if let Some(ref cfg_path) = self.config.config_path
             && let Ok(cfg) = AppConfig::load_from(cfg_path)
         {
-            return (cfg.effective_enabled_providers(), cfg.provider_weights);
+            return (
+                cfg.effective_enabled_providers(),
+                cfg.provider_weights,
+                cfg.pacing_mode,
+            );
         }
         let enabled = if self.config.enabled_providers.is_empty() {
             ALL_PROVIDERS.to_vec()
         } else {
             self.config.enabled_providers.clone()
         };
-        (enabled, self.config.provider_weights.clone())
+        (
+            enabled,
+            self.config.provider_weights.clone(),
+            self.config.pacing_mode,
+        )
+    }
+
+    pub fn active_enabled_and_weights(&self) -> (Vec<ProviderId>, BTreeMap<ProviderId, f64>) {
+        let (enabled, weights, _) = self.active_report_options();
+        (enabled, weights)
     }
 
     pub fn is_agy_ide_watcher_enabled(&self) -> bool {
@@ -164,13 +182,14 @@ impl AppState {
     }
 
     pub fn broadcast_current(&self) {
-        let (enabled, weights) = self.active_enabled_and_weights();
+        let (enabled, weights, pacing_mode) = self.active_report_options();
         if let Ok(state) = self.store.load() {
-            let _ = self.events_tx.send(state.to_usage_report_with_options(
+            let _ = self.events_tx.send(state.to_usage_report_with_pacing(
                 Utc::now(),
                 None,
                 &enabled,
                 &weights,
+                pacing_mode,
             ));
         }
     }
@@ -312,6 +331,7 @@ struct UsageQuery {
     #[serde(default)]
     cached: bool,
     provider: Option<String>,
+    pacing: Option<String>,
 }
 
 async fn handle_usage(State(state): State<AppState>, Query(query): Query<UsageQuery>) -> Response {
@@ -320,7 +340,11 @@ async fn handle_usage(State(state): State<AppState>, Query(query): Query<UsageQu
         Err(err_resp) => return *err_resp,
     };
 
-    let (enabled, weights) = state.active_enabled_and_weights();
+    let (enabled, weights, default_pacing) = state.active_report_options();
+    let pacing_mode = match parse_pacing_mode(query.pacing.as_deref(), default_pacing) {
+        Ok(m) => m,
+        Err(err_resp) => return *err_resp,
+    };
 
     if query.cached {
         if matches!(filter, None | Some(ProviderId::Codex))
@@ -333,10 +357,14 @@ async fn handle_usage(State(state): State<AppState>, Query(query): Query<UsageQu
         }
 
         return match state.store.load() {
-            Ok(stored) => {
-                Json(stored.to_usage_report_with_options(Utc::now(), filter, &enabled, &weights))
-                    .into_response()
-            }
+            Ok(stored) => Json(stored.to_usage_report_with_pacing(
+                Utc::now(),
+                filter,
+                &enabled,
+                &weights,
+                pacing_mode,
+            ))
+            .into_response(),
             Err(err) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": err.to_string() })),
@@ -348,7 +376,7 @@ async fn handle_usage(State(state): State<AppState>, Query(query): Query<UsageQu
     let targets = filter.map(|p| vec![p]);
     match state
         .refresh
-        .refresh_with_options(targets, RefreshMode::Auto, &enabled, &weights)
+        .refresh_with_pacing(targets, RefreshMode::Auto, &enabled, &weights, pacing_mode)
         .await
     {
         Ok((report, updated)) => {
@@ -369,6 +397,7 @@ async fn handle_usage(State(state): State<AppState>, Query(query): Query<UsageQu
 struct RecommendQuery {
     cached: Option<bool>,
     providers: Option<String>,
+    pacing: Option<String>,
     min_5h_pct: Option<f64>,
     min_7d_pct: Option<f64>,
     min_weekly_pace_ratio: Option<f64>,
@@ -379,7 +408,11 @@ async fn handle_recommend(
     State(state): State<AppState>,
     Query(query): Query<RecommendQuery>,
 ) -> Response {
-    let (enabled, weights) = state.active_enabled_and_weights();
+    let (enabled, weights, default_pacing) = state.active_report_options();
+    let pacing_mode = match parse_pacing_mode(query.pacing.as_deref(), default_pacing) {
+        Ok(m) => m,
+        Err(err_resp) => return *err_resp,
+    };
 
     let requested_providers = match parse_provider_list(query.providers.as_deref()) {
         Ok(list) => list,
@@ -396,7 +429,13 @@ async fn handle_recommend(
             let _ = state.store.merge_snapshot(snap);
         }
         match state.store.load() {
-            Ok(stored) => stored.to_usage_report_with_options(Utc::now(), None, &enabled, &weights),
+            Ok(stored) => stored.to_usage_report_with_pacing(
+                Utc::now(),
+                None,
+                &enabled,
+                &weights,
+                pacing_mode,
+            ),
             Err(err) => {
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -409,7 +448,7 @@ async fn handle_recommend(
         let targets = requested_providers.clone();
         match state
             .refresh
-            .refresh_with_options(targets, RefreshMode::Auto, &enabled, &weights)
+            .refresh_with_pacing(targets, RefreshMode::Auto, &enabled, &weights, pacing_mode)
             .await
         {
             Ok((report, updated)) => {
@@ -478,15 +517,21 @@ async fn handle_refresh(
         }
     };
 
-    let (enabled, weights) = state.active_enabled_and_weights();
+    let (enabled, weights, pacing_mode) = state.active_report_options();
 
     if query.async_mode && !query.force {
         let providers = parsed_body.providers;
         tokio::spawn(async move {
-            let (cur_enabled, cur_weights) = state.active_enabled_and_weights();
+            let (cur_enabled, cur_weights, cur_pacing) = state.active_report_options();
             if let Ok((_, updated)) = state
                 .refresh
-                .refresh_with_options(providers, RefreshMode::Auto, &cur_enabled, &cur_weights)
+                .refresh_with_pacing(
+                    providers,
+                    RefreshMode::Auto,
+                    &cur_enabled,
+                    &cur_weights,
+                    cur_pacing,
+                )
                 .await
                 && !updated.is_empty()
             {
@@ -508,7 +553,7 @@ async fn handle_refresh(
 
     match state
         .refresh
-        .refresh_with_options(parsed_body.providers, mode, &enabled, &weights)
+        .refresh_with_pacing(parsed_body.providers, mode, &enabled, &weights, pacing_mode)
         .await
     {
         Ok((report, updated)) => {
@@ -566,6 +611,24 @@ fn parse_provider_filter(raw: Option<&str>) -> Result<Option<ProviderId>, Box<Re
             (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({ "error": format!("unknown provider '{s}'") })),
+            )
+                .into_response(),
+        )
+    })
+}
+
+fn parse_pacing_mode(
+    raw: Option<&str>,
+    default_mode: PacingMode,
+) -> Result<PacingMode, Box<Response>> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(default_mode);
+    };
+    PacingMode::from_str_id(s).ok_or_else(|| {
+        Box::new(
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": format!("unknown pacing mode '{s}'") })),
             )
                 .into_response(),
         )

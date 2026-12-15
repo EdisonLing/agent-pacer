@@ -7,6 +7,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
+use crate::pacing::PacingMode;
 use crate::schema::ProviderId;
 
 fn default_enabled_providers() -> Vec<ProviderId> {
@@ -36,6 +37,8 @@ pub struct AppConfig {
     pub enabled_providers: Vec<ProviderId>,
     #[serde(default)]
     pub provider_weights: BTreeMap<ProviderId, f64>,
+    #[serde(default)]
+    pub pacing_mode: PacingMode,
     pub claude_statusline_passthrough: Option<String>,
     pub agy_statusline_passthrough: Option<String>,
 }
@@ -55,6 +58,7 @@ impl Default for AppConfig {
             agy_ide_watcher_enabled: true,
             enabled_providers: default_enabled_providers(),
             provider_weights: BTreeMap::new(),
+            pacing_mode: PacingMode::Linear,
             claude_statusline_passthrough: None,
             agy_statusline_passthrough: None,
         }
@@ -147,6 +151,7 @@ mod tests {
         assert!(default_cfg.auto_refresh_on_reset);
         assert!(!default_cfg.overlay_fade_on_monitor);
         assert!(default_cfg.agy_ide_watcher_enabled);
+        assert_eq!(default_cfg.pacing_mode, PacingMode::Linear);
 
         let custom = AppConfig {
             port: 48000,
@@ -154,6 +159,7 @@ mod tests {
             auto_refresh_on_reset: false,
             overlay_fade_on_monitor: true,
             agy_ide_watcher_enabled: false,
+            pacing_mode: PacingMode::Smart,
             claude_statusline_passthrough: Some("echo ok".to_string()),
             ..AppConfig::default()
         };
@@ -178,5 +184,6 @@ mod tests {
             vec![ProviderId::Claude, ProviderId::Codex, ProviderId::Agy]
         );
         assert!(loaded.provider_weights.is_empty());
+        assert_eq!(loaded.pacing_mode, PacingMode::Linear);
     }
 }

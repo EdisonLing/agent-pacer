@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::config::rename_with_retry;
 use crate::error::CoreError;
 use crate::pacing::{
-    RecommendOptions, compute_global_pacing, compute_window_pacing, recommend_providers,
+    PacingMode, RecommendOptions, apply_smart_weekly_pacing, compute_global_pacing,
+    compute_window_pacing, recommend_providers,
 };
 use crate::paths::{state_file_path, state_lock_path};
 use crate::schema::{
@@ -158,34 +159,68 @@ impl StoredState {
         enabled_providers: &[ProviderId],
         weights: &BTreeMap<ProviderId, f64>,
     ) -> UsageReport {
-        let targets: Vec<ProviderId> = match filter {
-            Some(p) => vec![p],
-            None if !enabled_providers.is_empty() => enabled_providers.to_vec(),
-            None => ALL_PROVIDERS.to_vec(),
+        self.to_usage_report_with_pacing(
+            now,
+            filter,
+            enabled_providers,
+            weights,
+            PacingMode::Linear,
+        )
+    }
+
+    /// Project persisted state into a normalized `v1` [`UsageReport`] using an explicit [`PacingMode`].
+    ///
+    /// When `pacing_mode == PacingMode::Smart`, weekly targets are computed across the full active
+    /// `enabled_providers` pool before applying any single-provider `filter`.
+    pub fn to_usage_report_with_pacing(
+        &self,
+        now: DateTime<Utc>,
+        filter: Option<ProviderId>,
+        enabled_providers: &[ProviderId],
+        weights: &BTreeMap<ProviderId, f64>,
+        pacing_mode: PacingMode,
+    ) -> UsageReport {
+        let pool_targets: Vec<ProviderId> = if !enabled_providers.is_empty() {
+            enabled_providers.to_vec()
+        } else {
+            ALL_PROVIDERS.to_vec()
         };
 
-        let providers: Vec<ProviderReport> = targets
-            .into_iter()
-            .map(|provider_id| match self.providers.get(&provider_id) {
-                Some(stored) => project_provider(stored, now),
-                None => ProviderReport {
-                    provider: provider_id,
-                    status: ProviderStatus::Unavailable,
-                    freshness: Freshness::Unavailable,
-                    source: None,
-                    observed_at: None,
-                    stale_seconds: None,
-                    windows: Vec::new(),
-                    error: None,
-                },
-            })
-            .collect();
+        let mut pool_providers: Vec<ProviderReport> =
+            if pacing_mode == PacingMode::Smart || filter.is_none() {
+                let mut list = pool_targets;
+                if let Some(p) = filter
+                    && !list.contains(&p)
+                {
+                    list.push(p);
+                }
+                list.into_iter()
+                    .map(|id| self.project_or_unavailable(id, now))
+                    .collect()
+            } else if let Some(p) = filter {
+                vec![self.project_or_unavailable(p, now)]
+            } else {
+                Vec::new()
+            };
+
+        if pacing_mode == PacingMode::Smart {
+            apply_smart_weekly_pacing(&mut pool_providers, weights);
+        }
+
+        let providers: Vec<ProviderReport> = match filter {
+            Some(target) => pool_providers
+                .into_iter()
+                .filter(|p| p.provider == target)
+                .collect(),
+            None => pool_providers,
+        };
 
         let global_pacing = compute_global_pacing(&providers, weights);
         let mut report = UsageReport {
             schema_version: SCHEMA_VERSION,
             generated_at: now,
             providers,
+            pacing_mode: Some(pacing_mode),
             global_pacing,
             recommended: None,
         };
@@ -195,6 +230,26 @@ impl StoredState {
         };
         report.recommended = recommend_providers(&report, &rec_opts).recommended;
         report
+    }
+
+    fn project_or_unavailable(
+        &self,
+        provider_id: ProviderId,
+        now: DateTime<Utc>,
+    ) -> ProviderReport {
+        match self.providers.get(&provider_id) {
+            Some(stored) => project_provider(stored, now),
+            None => ProviderReport {
+                provider: provider_id,
+                status: ProviderStatus::Unavailable,
+                freshness: Freshness::Unavailable,
+                source: None,
+                observed_at: None,
+                stale_seconds: None,
+                windows: Vec::new(),
+                error: None,
+            },
+        }
     }
 }
 
@@ -546,6 +601,7 @@ mod tests {
         let report = UsageReport {
             schema_version: SCHEMA_VERSION,
             generated_at: now,
+            pacing_mode: None,
             global_pacing: None,
             recommended: None,
             providers: vec![
@@ -645,6 +701,7 @@ mod tests {
         let report = UsageReport {
             schema_version: SCHEMA_VERSION,
             generated_at: now,
+            pacing_mode: None,
             global_pacing: None,
             recommended: None,
             providers: vec![
@@ -738,6 +795,7 @@ mod tests {
         let report = UsageReport {
             schema_version: SCHEMA_VERSION,
             generated_at: now,
+            pacing_mode: None,
             global_pacing: None,
             recommended: None,
             providers: vec![

@@ -320,6 +320,31 @@ html.effects-glow .card.recommended .bar-fill {
   transition: width 0.25s ease;
 }
 
+.bar-pace-surplus,
+.bar-pace-deficit {
+  display: none;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+
+body.effects-glow .bar-pace-surplus {
+  display: block;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.36));
+}
+
+body.effects-glow .bar-pace-deficit {
+  display: block;
+  border-radius: 2px;
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(248, 113, 113, 0.5) 0 3px,
+    rgba(248, 113, 113, 0.08) 3px 6px
+  );
+}
+
 .bar-pace-tick {
   position: absolute;
   top: -2px;
@@ -828,6 +853,28 @@ html.overlay-mode .resize-handle {
 
 .ring-fill.crit {
   stroke: var(--crit);
+}
+
+.ring-pace-surplus,
+.ring-pace-deficit {
+  display: none;
+  fill: none;
+  pointer-events: none;
+}
+
+body.effects-glow .ring-pace-surplus {
+  display: block;
+  stroke: rgba(255, 255, 255, 0.34);
+  stroke-width: 5.5;
+  stroke-linecap: butt;
+}
+
+body.effects-glow .ring-pace-deficit {
+  display: block;
+  stroke: rgba(248, 113, 113, 0.58);
+  stroke-width: 4.5;
+  stroke-dasharray: 2.2 2.4;
+  stroke-linecap: butt;
 }
 
 .ring-pace-tick {

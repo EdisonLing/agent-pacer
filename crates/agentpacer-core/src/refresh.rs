@@ -12,6 +12,7 @@ use tokio::task::JoinSet;
 
 use crate::config::AppConfig;
 use crate::error::CoreError;
+use crate::pacing::PacingMode;
 use crate::paths::claude_probe_dir;
 use crate::providers::agy::refresh_agy_cli_json;
 use crate::providers::claude::refresh_claude_pty;
@@ -138,6 +139,25 @@ impl RefreshManager {
         enabled_providers: &[ProviderId],
         weights: &BTreeMap<ProviderId, f64>,
     ) -> Result<(UsageReport, Vec<ProviderId>), CoreError> {
+        self.refresh_with_pacing(
+            providers,
+            mode,
+            enabled_providers,
+            weights,
+            PacingMode::Linear,
+        )
+        .await
+    }
+
+    /// Refresh requested providers concurrently and build a filtered [`UsageReport`] using `pacing_mode`.
+    pub async fn refresh_with_pacing(
+        &self,
+        providers: Option<Vec<ProviderId>>,
+        mode: RefreshMode,
+        enabled_providers: &[ProviderId],
+        weights: &BTreeMap<ProviderId, f64>,
+        pacing_mode: PacingMode,
+    ) -> Result<(UsageReport, Vec<ProviderId>), CoreError> {
         let targets = match providers {
             Some(list) if !list.is_empty() => list,
             _ if !enabled_providers.is_empty() => enabled_providers.to_vec(),
@@ -191,11 +211,12 @@ impl RefreshManager {
             None
         };
         let state = self.store.load()?;
-        let report = state.to_usage_report_with_options(
+        let report = state.to_usage_report_with_pacing(
             chrono::Utc::now(),
             filter,
             enabled_providers,
             weights,
+            pacing_mode,
         );
         Ok((report, updated))
     }

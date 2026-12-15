@@ -117,7 +117,7 @@ pub(crate) fn spawn_watchers_with_options(
                 }
             }
 
-            let (enabled, weights) = passive_state.active_enabled_and_weights();
+            let (enabled, weights, pacing_mode) = passive_state.active_report_options();
 
             if saw_codex
                 && enabled.contains(&ProviderId::Codex)
@@ -135,8 +135,13 @@ pub(crate) fn spawn_watchers_with_options(
             }
 
             if saw_state && let Ok(stored) = store.load() {
-                let report =
-                    stored.to_usage_report_with_options(Utc::now(), None, &enabled, &weights);
+                let report = stored.to_usage_report_with_pacing(
+                    Utc::now(),
+                    None,
+                    &enabled,
+                    &weights,
+                    pacing_mode,
+                );
                 let _ = passive_state.events_tx.send(report);
             }
         }
@@ -187,17 +192,18 @@ pub(crate) fn spawn_watchers_with_options(
             last_triggered = Some(tokio::time::Instant::now());
             let refresh_state = state.clone();
             tokio::spawn(async move {
-                let (cur_enabled, cur_weights) = refresh_state.active_enabled_and_weights();
+                let (cur_enabled, cur_weights, cur_pacing) = refresh_state.active_report_options();
                 if !cur_enabled.contains(&ProviderId::Agy) {
                     return;
                 }
                 if let Ok((_, updated)) = refresh_state
                     .refresh
-                    .refresh_with_options(
+                    .refresh_with_pacing(
                         Some(vec![ProviderId::Agy]),
                         RefreshMode::Auto,
                         &cur_enabled,
                         &cur_weights,
+                        cur_pacing,
                     )
                     .await
                     && !updated.is_empty()

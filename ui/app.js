@@ -24,6 +24,7 @@
   let ringMode = localStorage.getItem(VIEW_STYLE_KEY) === "rings";
   let effectsLevel = localStorage.getItem(EFFECTS_LEVEL_KEY) === "glow" ? "glow" : "low";
   let enabledProviders = ["claude", "codex", "agy"];
+  let pacingMode = "linear";
   let autoRefreshOnReset = true;
   let overlayFadeOnMonitor = false;
 
@@ -45,6 +46,7 @@
   const settingFadeBtn = document.getElementById("setting-fade-monitor");
   const settingAgy3pBtn = document.getElementById("setting-agy-3p");
   const settingAutoRefreshBtn = document.getElementById("setting-auto-refresh");
+  const settingPacingBtn = document.getElementById("setting-pacing-mode");
   const settingEffectsBtn = document.getElementById("setting-effects");
   const codexHookBadgeEl = document.getElementById("codex-hook-badge");
   const btnLabel = refreshBtn.querySelector(".btn-label");
@@ -170,6 +172,13 @@
 
   function expectedRemainingPct(w, nowMs = Date.now()) {
     if (isWindowResetPassed(w, nowMs) || !w.resets_at) return null;
+    if (
+      pacingMode === "smart" &&
+      w.name === "7d" &&
+      typeof w.pacing?.expected_remaining_pct === "number"
+    ) {
+      return Math.max(0, Math.min(100, w.pacing.expected_remaining_pct));
+    }
     const mins = w.window_minutes || (w.name === "5h" ? 300 : w.name === "7d" ? 10080 : null);
     if (!mins || mins <= 0) {
       return typeof w.pacing?.expected_remaining_pct === "number"
@@ -181,12 +190,13 @@
     return Math.max(0, Math.min(100, (secsLeft / totalSecs) * 100));
   }
 
-  function formatPaceDetail(remaining, expected) {
+  function formatPaceDetail(remaining, expected, isSmart = false) {
     if (expected == null) return "";
     const delta = Math.round(remaining - expected);
     const sign = delta >= 0 ? "+" : "";
     const ratio = (remaining / Math.max(1, expected)).toFixed(2);
-    return ` · pace target ${Math.round(expected)}% (${sign}${delta}%, ${ratio}x)`;
+    const prefix = isSmart ? "smart " : "";
+    return ` · ${prefix}pace target ${Math.round(expected)}% (${sign}${delta}%, ${ratio}x)`;
   }
 
   function renderWindowRow(w, nowMs = Date.now()) {
@@ -207,7 +217,8 @@
     );
     const remaining = resetPassed ? 100 : rawRemaining;
     const expected = expectedRemainingPct(w, nowMs);
-    const paceDetail = formatPaceDetail(remaining, expected);
+    const isSmart = pacingMode === "smart" && w.name === "7d";
+    const paceDetail = formatPaceDetail(remaining, expected, isSmart);
     const usedRounded = Math.round(w.used_pct);
 
     const stats = document.createElement("span");
@@ -236,6 +247,20 @@
     track.append(fill);
 
     if (expected != null) {
+      const gap = remaining - expected;
+      if (gap > 0.5) {
+        const surplus = document.createElement("span");
+        surplus.className = "bar-pace-surplus";
+        surplus.style.left = `${expected.toFixed(1)}%`;
+        surplus.style.width = `${gap.toFixed(1)}%`;
+        track.append(surplus);
+      } else if (gap < -0.5) {
+        const deficit = document.createElement("span");
+        deficit.className = "bar-pace-deficit";
+        deficit.style.left = `${remaining.toFixed(1)}%`;
+        deficit.style.width = `${(-gap).toFixed(1)}%`;
+        track.append(deficit);
+      }
       const tick = document.createElement("span");
       tick.className = "bar-pace-tick";
       tick.style.left = `${expected.toFixed(1)}%`;
@@ -295,6 +320,17 @@
   function applyOverlayFadeModeUi(enabled) {
     overlayFadeOnMonitor = Boolean(enabled);
     setSwitchUi(settingFadeBtn, overlayFadeOnMonitor);
+  }
+
+  function applyPacingModeUi(mode) {
+    pacingMode = mode === "smart" ? "smart" : "linear";
+    const smart = pacingMode === "smart";
+    if (settingPacingBtn) {
+      settingPacingBtn.textContent = smart ? "Smart" : "Linear";
+      settingPacingBtn.classList.toggle("on", smart);
+      settingPacingBtn.classList.toggle("off", !smart);
+      settingPacingBtn.setAttribute("aria-pressed", String(smart));
+    }
   }
 
   function applyEffectsUi(level) {
@@ -436,6 +472,20 @@
     showSettingsMsg(null);
   }
 
+  function buildRingArcPath(startPct, endPct) {
+    const start = Math.max(0, Math.min(100, startPct));
+    const end = Math.max(start, Math.min(100, Math.min(endPct, start + 99.5)));
+    if (end - start <= 0.4) return null;
+    const a1 = (start / 100) * Math.PI * 2;
+    const a2 = (end / 100) * Math.PI * 2;
+    const x1 = 32 + RING_RADIUS * Math.cos(a1);
+    const y1 = 32 + RING_RADIUS * Math.sin(a1);
+    const x2 = 32 + RING_RADIUS * Math.cos(a2);
+    const y2 = 32 + RING_RADIUS * Math.sin(a2);
+    const largeArc = end - start > 50 ? 1 : 0;
+    return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${RING_RADIUS} ${RING_RADIUS} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
+  }
+
   function renderWindowRing(w, nowMs = Date.now()) {
     const svgNs = "http://www.w3.org/2000/svg";
     const resetPassed = isWindowResetPassed(w, nowMs);
@@ -445,7 +495,8 @@
     );
     const remaining = resetPassed ? 100 : rawRemaining;
     const expected = expectedRemainingPct(w, nowMs);
-    const paceDetail = formatPaceDetail(remaining, expected);
+    const isSmart = pacingMode === "smart" && w.name === "7d";
+    const paceDetail = formatPaceDetail(remaining, expected, isSmart);
     const usedRounded = Math.round(w.used_pct);
     const labelText = formatWindowLabel(w);
     const countdownText = formatCountdown(w);
@@ -485,7 +536,30 @@
       (RING_CIRCUMFERENCE * (1 - remaining / 100)).toFixed(2)
     );
 
-    svg.append(track, fill);
+    svg.append(track);
+
+    const gap = expected != null ? remaining - expected : 0;
+    if (expected != null && gap < -0.5) {
+      const deficitD = buildRingArcPath(remaining, expected);
+      if (deficitD) {
+        const deficitArc = document.createElementNS(svgNs, "path");
+        deficitArc.setAttribute("class", "ring-pace-deficit");
+        deficitArc.setAttribute("d", deficitD);
+        svg.append(deficitArc);
+      }
+    }
+
+    svg.append(fill);
+
+    if (expected != null && gap > 0.5) {
+      const surplusD = buildRingArcPath(expected, remaining);
+      if (surplusD) {
+        const surplusArc = document.createElementNS(svgNs, "path");
+        surplusArc.setAttribute("class", "ring-pace-surplus");
+        surplusArc.setAttribute("d", surplusD);
+        svg.append(surplusArc);
+      }
+    }
 
     if (expected != null) {
       const theta = (expected / 100) * Math.PI * 2;
@@ -613,6 +687,9 @@
 
   function renderReport(report) {
     lastReport = report;
+    if (report.pacing_mode === "smart" || report.pacing_mode === "linear") {
+      applyPacingModeUi(report.pacing_mode);
+    }
     providersEl.innerHTML = "";
     const nowMs = Date.now();
     const priorityProvider =
@@ -809,10 +886,17 @@
       } catch {
         renderEnabledProvidersUi(enabledProviders);
       }
+      try {
+        const mode = await invoke("get_pacing_mode");
+        applyPacingModeUi(mode);
+      } catch {
+        applyPacingModeUi("linear");
+      }
     } else {
       applyAutoRefreshUi(true);
       applyOverlayFadeModeUi(false);
       renderEnabledProvidersUi(enabledProviders);
+      applyPacingModeUi("linear");
     }
 
     await resolveApiBase();
@@ -866,6 +950,23 @@
     if (settingFadeBtn) settingFadeBtn.addEventListener("click", toggleFadeMonitor);
     if (settingAgy3pBtn) settingAgy3pBtn.addEventListener("click", toggleAgyThirdParty);
     if (settingAutoRefreshBtn) settingAutoRefreshBtn.addEventListener("click", toggleAutoRefresh);
+    if (settingPacingBtn) {
+      settingPacingBtn.addEventListener("click", async () => {
+        const next = pacingMode === "smart" ? "linear" : "smart";
+        settingPacingBtn.disabled = true;
+        showSettingsMsg(null);
+        try {
+          const tauriInvoke = window.__TAURI__?.core?.invoke;
+          const saved = tauriInvoke ? await tauriInvoke("set_pacing_mode", { mode: next }) : next;
+          applyPacingModeUi(saved);
+          await fetchCached();
+        } catch (err) {
+          showSettingsMsg(String(err), true);
+        } finally {
+          settingPacingBtn.disabled = false;
+        }
+      });
+    }
     if (settingEffectsBtn) {
       settingEffectsBtn.addEventListener("click", () => {
         const next = effectsLevel === "glow" ? "low" : "glow";
@@ -1074,6 +1175,10 @@
         renderEnabledProvidersUi(evt.payload);
         await fetchCached();
         void refreshSetupStatus();
+      });
+      await listen("pacing-mode-changed", async (evt) => {
+        applyPacingModeUi(evt.payload);
+        await fetchCached();
       });
       await listen("reset-auto-refresh", (evt) => {
         if (Array.isArray(evt.payload) && evt.payload.length > 0) {

@@ -1,5 +1,5 @@
 use agentpacer_core::config::AppConfig;
-use agentpacer_core::pacing::{RecommendOptions, recommend_providers};
+use agentpacer_core::pacing::{PacingMode, RecommendOptions, recommend_providers};
 use agentpacer_core::paths::{app_config_dir, app_data_dir, codex_sessions_dir, config_file_path};
 use agentpacer_core::providers::codex::read_latest_codex_rollout;
 use agentpacer_core::refresh::{RefreshManager, RefreshMode};
@@ -40,11 +40,12 @@ pub fn run(args: RecommendArgs) -> i32 {
         } else {
             Some(args.providers.clone())
         };
-        match rt.block_on(mgr.refresh_with_options(
+        match rt.block_on(mgr.refresh_with_pacing(
             targets,
             RefreshMode::Auto,
             &enabled,
             &cfg.provider_weights,
+            cfg.pacing_mode,
         )) {
             Ok((r, _)) => r,
             Err(err) => {
@@ -66,7 +67,13 @@ pub fn run(args: RecommendArgs) -> i32 {
                 return 1;
             }
         };
-        state.to_usage_report_with_options(Utc::now(), None, &enabled, &cfg.provider_weights)
+        state.to_usage_report_with_pacing(
+            Utc::now(),
+            None,
+            &enabled,
+            &cfg.provider_weights,
+            cfg.pacing_mode,
+        )
     };
 
     let mut opts = RecommendOptions {
@@ -107,8 +114,13 @@ pub fn run(args: RecommendArgs) -> i32 {
         }
         if let Some(gp) = &rec.global_pacing {
             let sign = if gp.pace_delta_pct >= 0.0 { "+" } else { "" };
+            let mode_tag = if rec.pacing_mode == Some(PacingMode::Smart) {
+                " [smart]"
+            } else {
+                ""
+            };
             println!(
-                "Global 7d pool: {:.1}% left vs {:.1}% target ({}{:.1}% pace, {} providers)",
+                "Global 7d pool{mode_tag}: {:.1}% left vs {:.1}% target ({}{:.1}% pace, {} providers)",
                 gp.actual_remaining_pct,
                 gp.expected_remaining_pct,
                 sign,

@@ -414,3 +414,137 @@ async fn recommend_endpoint_and_enabled_providers_filter_work() {
 
     let _ = shutdown.send(());
 }
+
+#[tokio::test]
+async fn pacing_query_param_switches_linear_vs_smart_and_conserves_global_pool() {
+    let (port, _calls, shutdown, dir) = spawn_test_server_with_enabled(
+        vec![],
+        Some(vec![ProviderId::Claude, ProviderId::Codex, ProviderId::Agy]),
+    )
+    .await;
+
+    let store = StateStore::new(dir.path().to_path_buf());
+    let now = Utc::now();
+    // Staggered weekly resets: Agy 1d left, Claude 4d left, Codex 6.5d left.
+    store
+        .merge_snapshot(ProviderSnapshot {
+            provider: ProviderId::Agy,
+            source: TelemetrySource::CliJson,
+            observed_at: now,
+            merge_mode: MergeMode::ReplaceWindows,
+            windows: vec![
+                StoredWindow {
+                    name: "5h".to_string(),
+                    model_group: Some("gemini".to_string()),
+                    window_minutes: Some(300),
+                    used_pct: 20.0,
+                    resets_at: Some(now + chrono::Duration::hours(3)),
+                },
+                StoredWindow {
+                    name: "7d".to_string(),
+                    model_group: Some("gemini".to_string()),
+                    window_minutes: Some(10_080),
+                    used_pct: 55.0,
+                    resets_at: Some(now + chrono::Duration::days(1)),
+                },
+            ],
+        })
+        .unwrap();
+    store
+        .merge_snapshot(ProviderSnapshot {
+            provider: ProviderId::Claude,
+            source: TelemetrySource::Statusline,
+            observed_at: now,
+            merge_mode: MergeMode::ReplaceWindows,
+            windows: vec![
+                StoredWindow {
+                    name: "5h".to_string(),
+                    model_group: None,
+                    window_minutes: Some(300),
+                    used_pct: 20.0,
+                    resets_at: Some(now + chrono::Duration::hours(3)),
+                },
+                StoredWindow {
+                    name: "7d".to_string(),
+                    model_group: None,
+                    window_minutes: Some(10_080),
+                    used_pct: 40.0,
+                    resets_at: Some(now + chrono::Duration::days(4)),
+                },
+            ],
+        })
+        .unwrap();
+    store
+        .merge_snapshot(ProviderSnapshot {
+            provider: ProviderId::Codex,
+            source: TelemetrySource::SessionLog,
+            observed_at: now,
+            merge_mode: MergeMode::ReplaceWindows,
+            windows: vec![
+                StoredWindow {
+                    name: "5h".to_string(),
+                    model_group: None,
+                    window_minutes: Some(300),
+                    used_pct: 10.0,
+                    resets_at: Some(now + chrono::Duration::hours(4)),
+                },
+                StoredWindow {
+                    name: "7d".to_string(),
+                    model_group: None,
+                    window_minutes: Some(10_080),
+                    used_pct: 10.0,
+                    resets_at: Some(now + chrono::Duration::hours(156)),
+                },
+            ],
+        })
+        .unwrap();
+
+    let (code_lin, _, body_lin) = send_raw_http(
+        port,
+        &format!(
+            "GET /v1/usage?cached=true&pacing=linear HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert_eq!(code_lin, 200);
+    let lin: serde_json::Value = serde_json::from_str(&body_lin).unwrap();
+    assert_eq!(lin["pacing_mode"], "linear");
+
+    let (code_smart, _, body_smart) = send_raw_http(
+        port,
+        &format!(
+            "GET /v1/usage?cached=true&pacing=smart HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert_eq!(code_smart, 200);
+    let smart: serde_json::Value = serde_json::from_str(&body_smart).unwrap();
+    assert_eq!(smart["pacing_mode"], "smart");
+
+    let agy_exp_lin = lin["providers"][2]["windows"][1]["pacing"]["expected_remaining_pct"]
+        .as_f64()
+        .unwrap();
+    let agy_exp_smart = smart["providers"][2]["windows"][1]["pacing"]["expected_remaining_pct"]
+        .as_f64()
+        .unwrap();
+    assert!(agy_exp_smart < agy_exp_lin);
+
+    let gp_lin = lin["global_pacing"]["expected_remaining_pct"]
+        .as_f64()
+        .unwrap();
+    let gp_smart = smart["global_pacing"]["expected_remaining_pct"]
+        .as_f64()
+        .unwrap();
+    assert!((gp_lin - gp_smart).abs() <= 0.05);
+
+    let (code_bad, _, _) = send_raw_http(
+        port,
+        &format!(
+            "GET /v1/usage?cached=true&pacing=invalid HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert_eq!(code_bad, 400);
+
+    let _ = shutdown.send(());
+}

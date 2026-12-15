@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use agentpacer_core::agy_ide::active_agy_ide_backend;
 use agentpacer_core::config::AppConfig;
+use agentpacer_core::pacing::PacingMode;
 use agentpacer_core::paths::{app_config_dir, app_data_dir, config_file_path};
 use agentpacer_core::schema::{ProviderId, ProviderStatus, QuotaWindow, UsageReport};
 use agentpacer_core::setup::{
@@ -183,6 +184,25 @@ fn set_provider_enabled(
     Ok(normalized)
 }
 
+#[tauri::command]
+fn get_pacing_mode() -> PacingMode {
+    let cfg = AppConfig::load_from(&config_file_path(&app_config_dir())).unwrap_or_default();
+    cfg.pacing_mode
+}
+
+#[tauri::command]
+fn set_pacing_mode(app: tauri::AppHandle, mode: String) -> Result<PacingMode, String> {
+    let parsed =
+        PacingMode::from_str_id(&mode).ok_or_else(|| format!("unknown pacing mode: {mode}"))?;
+    let cfg_path = config_file_path(&app_config_dir());
+    let mut cfg = AppConfig::load_from(&cfg_path).map_err(|e| e.to_string())?;
+    cfg.pacing_mode = parsed;
+    cfg.save_to(&cfg_path).map_err(|e| e.to_string())?;
+
+    let _ = app.emit("pacing-mode-changed", parsed);
+    Ok(parsed)
+}
+
 fn parse_port_arg(default_port: u16) -> u16 {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -262,6 +282,8 @@ fn main() {
             enable_all_detected_hooks,
             get_enabled_providers,
             set_provider_enabled,
+            get_pacing_mode,
+            set_pacing_mode,
             hide_main_window,
             start_window_drag
         ])
@@ -300,11 +322,12 @@ fn main() {
             let initial_tooltip = store
                 .load()
                 .map(|s| {
-                    build_tray_tooltip(&s.to_usage_report_with_options(
+                    build_tray_tooltip(&s.to_usage_report_with_pacing(
                         Utc::now(),
                         None,
                         &initial_enabled,
                         &cfg.provider_weights,
+                        cfg.pacing_mode,
                     ))
                 })
                 .unwrap_or_else(|_| "AgentPacer".to_string());
@@ -671,11 +694,12 @@ fn spawn_local_tooltip_and_alert_loop(app: tauri::AppHandle, store: StateStore, 
         if let Ok(state) = store.load() {
             let live_cfg = AppConfig::load_from(&cfg_path).unwrap_or_else(|_| cfg.clone());
             let enabled = live_cfg.effective_enabled_providers();
-            let report = state.to_usage_report_with_options(
+            let report = state.to_usage_report_with_pacing(
                 Utc::now(),
                 None,
                 &enabled,
                 &live_cfg.provider_weights,
+                live_cfg.pacing_mode,
             );
             for p in &report.providers {
                 for w in &p.windows {
@@ -697,8 +721,13 @@ fn spawn_local_tooltip_and_alert_loop(app: tauri::AppHandle, store: StateStore, 
             let live_cfg = AppConfig::load_from(&cfg_path).unwrap_or_else(|_| cfg.clone());
             let enabled = live_cfg.effective_enabled_providers();
             let now = Utc::now();
-            let report =
-                state.to_usage_report_with_options(now, None, &enabled, &live_cfg.provider_weights);
+            let report = state.to_usage_report_with_pacing(
+                now,
+                None,
+                &enabled,
+                &live_cfg.provider_weights,
+                live_cfg.pacing_mode,
+            );
 
             if let Some(tray) = app.tray_by_id("main") {
                 let tooltip = build_tray_tooltip(&report);
@@ -870,6 +899,7 @@ mod tests {
         let report = UsageReport {
             schema_version: SCHEMA_VERSION,
             generated_at: base,
+            pacing_mode: None,
             global_pacing: None,
             recommended: None,
             providers: vec![
@@ -974,6 +1004,7 @@ mod tests {
         let report = UsageReport {
             schema_version: SCHEMA_VERSION,
             generated_at: now,
+            pacing_mode: None,
             global_pacing: None,
             recommended: None,
             providers: vec![ProviderReport {
