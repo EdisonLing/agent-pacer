@@ -406,7 +406,7 @@ fn setup_is_idempotent_and_preserves_original_passthrough() {
 }
 
 #[test]
-fn setup_agy_ide_merges_hooks_json_and_notify_outputs_empty_json() {
+fn setup_agy_ide_configures_watcher_cleans_legacy_hooks_json_and_notify_outputs_empty_json() {
     let env = IsolatedEnv::new();
     fs::create_dir_all(env.agy_hooks_path().parent().unwrap()).unwrap();
     fs::write(
@@ -414,6 +414,13 @@ fn setup_agy_ide_merges_hooks_json_and_notify_outputs_empty_json() {
         serde_json::to_string_pretty(&json!({
             "existing-lint": {
                 "PostToolUse": []
+            },
+            "agentpacer": {
+                "Stop": [{
+                    "type": "command",
+                    "command": "agentpacer notify agy",
+                    "timeout": 5
+                }]
             }
         }))
         .unwrap(),
@@ -423,27 +430,19 @@ fn setup_agy_ide_merges_hooks_json_and_notify_outputs_empty_json() {
     assert!(env.run_cli(&["setup", "agy-ide"]).status.success());
     assert!(env.run_cli(&["setup", "agy-ide"]).status.success());
 
+    let cfg = AppConfig::load_from(&env.config_path()).expect("load config.toml");
+    assert!(cfg.agy_ide_watcher_enabled);
+
     let hooks = read_json(&env.agy_hooks_path());
     assert!(hooks.get("existing-lint").is_some());
-    let stop_cmd = hooks["agentpacer"]["Stop"][0]["command"]
-        .as_str()
-        .expect("agentpacer Stop command");
-    assert!(stop_cmd.ends_with(" notify agy"), "unexpected: {stop_cmd}");
+    assert!(
+        hooks.get("agentpacer").is_none(),
+        "legacy hooks.json entry must be cleaned up: {hooks:?}"
+    );
 
-    #[cfg(windows)]
-    let mut shell = {
-        let mut cmd = Command::new("cmd");
-        cmd.args(["/c", stop_cmd]);
-        cmd
-    };
-    #[cfg(not(windows))]
-    let mut shell = {
-        let mut cmd = Command::new("sh");
-        cmd.args(["-c", stop_cmd]);
-        cmd
-    };
-
-    let hook_out = run_shell_with_stdin(&mut shell, &env, b"{\"hookEventName\":\"Stop\"}");
+    let mut notify_cmd = Command::new(env!("CARGO_BIN_EXE_agentpacer"));
+    notify_cmd.args(["notify", "agy"]);
+    let hook_out = run_shell_with_stdin(&mut notify_cmd, &env, b"{\"hookEventName\":\"Stop\"}");
     assert!(
         hook_out.status.success(),
         "notify agy failed: {}",
@@ -456,9 +455,8 @@ fn setup_agy_ide_merges_hooks_json_and_notify_outputs_empty_json() {
             .status
             .success()
     );
-    let after = read_json(&env.agy_hooks_path());
-    assert!(after.get("existing-lint").is_some());
-    assert!(after.get("agentpacer").is_none());
+    let after_cfg = AppConfig::load_from(&env.config_path()).expect("reload config.toml");
+    assert!(!after_cfg.agy_ide_watcher_enabled);
 }
 
 #[test]

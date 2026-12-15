@@ -59,6 +59,7 @@ pub struct ServerConfig {
     pub allowed_origins: Vec<String>,
     pub enabled_providers: Vec<ProviderId>,
     pub provider_weights: BTreeMap<ProviderId, f64>,
+    pub agy_ide_watcher_enabled: bool,
     pub config_path: Option<PathBuf>,
 }
 
@@ -72,6 +73,7 @@ impl Default for ServerConfig {
             allowed_origins: Vec::new(),
             enabled_providers: ALL_PROVIDERS.to_vec(),
             provider_weights: BTreeMap::new(),
+            agy_ide_watcher_enabled: true,
             config_path: None,
         }
     }
@@ -87,6 +89,7 @@ impl From<&AppConfig> for ServerConfig {
             allowed_origins: cfg.allowed_origins.clone(),
             enabled_providers: cfg.effective_enabled_providers(),
             provider_weights: cfg.provider_weights.clone(),
+            agy_ide_watcher_enabled: cfg.agy_ide_watcher_enabled,
             config_path: None,
         }
     }
@@ -149,6 +152,15 @@ impl AppState {
             self.config.enabled_providers.clone()
         };
         (enabled, self.config.provider_weights.clone())
+    }
+
+    pub fn is_agy_ide_watcher_enabled(&self) -> bool {
+        if let Some(ref cfg_path) = self.config.config_path
+            && let Ok(cfg) = AppConfig::load_from(cfg_path)
+        {
+            return cfg.agy_ide_watcher_enabled;
+        }
+        self.config.agy_ide_watcher_enabled
     }
 
     pub fn broadcast_current(&self) {

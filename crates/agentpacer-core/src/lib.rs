@@ -1,5 +1,6 @@
 //! Core schema, timing, state store, refresh coordinator, and provider adapters for AgentPacer.
 
+pub mod agy_ide;
 pub mod config;
 pub mod error;
 pub mod pacing;

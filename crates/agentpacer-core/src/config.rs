@@ -13,6 +13,10 @@ fn default_enabled_providers() -> Vec<ProviderId> {
     vec![ProviderId::Claude, ProviderId::Codex, ProviderId::Agy]
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// User configuration stored in `config.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -26,6 +30,8 @@ pub struct AppConfig {
     pub reset_alerts_enabled: bool,
     pub auto_refresh_on_reset: bool,
     pub overlay_fade_on_monitor: bool,
+    #[serde(default = "default_true")]
+    pub agy_ide_watcher_enabled: bool,
     #[serde(default = "default_enabled_providers")]
     pub enabled_providers: Vec<ProviderId>,
     #[serde(default)]
@@ -46,6 +52,7 @@ impl Default for AppConfig {
             reset_alerts_enabled: true,
             auto_refresh_on_reset: true,
             overlay_fade_on_monitor: false,
+            agy_ide_watcher_enabled: true,
             enabled_providers: default_enabled_providers(),
             provider_weights: BTreeMap::new(),
             claude_statusline_passthrough: None,
@@ -139,12 +146,14 @@ mod tests {
         assert_eq!(default_cfg, AppConfig::default());
         assert!(default_cfg.auto_refresh_on_reset);
         assert!(!default_cfg.overlay_fade_on_monitor);
+        assert!(default_cfg.agy_ide_watcher_enabled);
 
         let custom = AppConfig {
             port: 48000,
             allowed_origins: vec!["http://localhost:5173".to_string()],
             auto_refresh_on_reset: false,
             overlay_fade_on_monitor: true,
+            agy_ide_watcher_enabled: false,
             claude_statusline_passthrough: Some("echo ok".to_string()),
             ..AppConfig::default()
         };
@@ -163,6 +172,7 @@ mod tests {
         let loaded = AppConfig::load_from(&cfg_path).unwrap();
         assert!(loaded.auto_refresh_on_reset);
         assert!(!loaded.overlay_fade_on_monitor);
+        assert!(loaded.agy_ide_watcher_enabled);
         assert_eq!(
             loaded.effective_enabled_providers(),
             vec![ProviderId::Claude, ProviderId::Codex, ProviderId::Agy]

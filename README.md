@@ -9,7 +9,7 @@
 - **Zero-Token Telemetry:**
   - **Claude Code (`claude`):** Passive `statusLine` hook ingestion + optional IDE `Stop` hook (`notify claude`) + zero-token ConPTY `/usage` refresh.
   - **OpenAI Codex CLI (`codex`):** Passive `~/.codex/sessions/.../rollout-*.jsonl` tail watcher + zero-token `codex app-server --stdio` (`account/rateLimits/read`) refresh.
-  - **Google Antigravity (`agy`):** Passive `statusLine` hook ingestion + official `hooks.json` `Stop` hook (`notify agy`) across Antigravity IDE / 2.0 / CLI + zero-token `agy usage --json` refresh.
+  - **Google Antigravity (`agy`):** Passive `statusLine` hook ingestion + zero-flash `~/.gemini/antigravity/conversations/` activity watcher (pluggable backend with `hooks.json` `Stop` preserved cleanly) + zero-token `agy usage --json` refresh.
 - **Zero Periodic Background Polling:** Active refreshes run only on tray open, manual refresh, or on-demand API/CLI calls, protected by single-flight coalescing and a `30s` per-provider cooldown (`10s` hard safety floor).
 - **Countdown-First Remaining Capacity:** Taskbar tooltip, desktop cards, CLI output, and `/v1/usage` emphasize **% remaining** (`76% left`) and remaining time until reset (`resets_in_human`, e.g. `3h 45m`, `1d 22h`) alongside exact UTC `resets_at` timestamps.
 - **Standalone Frameless Tray App & Click-Through HUD Overlay:** Launches as a close-to-tray frameless window with pixel-locked translucent **Overlay Mode**, side-monitor fade (`Dim: Away` / `Dim: Screen`), toggleable **Ring Gauges** or progress bars, dynamic portrait/landscape layout, priority provider highlight, compact per-vendor age indicator (`now`, `<5m`, `<15m`, `<1h`, `<12h`, `>12h`), and hybrid optimistic reset handling.
@@ -80,10 +80,10 @@ cargo run -p agentpacer-cli -- serve --no-tray
 | `agentpacer status [--json] [--provider <id>] [--refresh]` | Show normalized usage, pacing targets, remaining time until reset, and freshness |
 | `agentpacer recommend [--json] [--live] [--provider <id>...] [--min-5h-pct <n>] [--min-weekly-pace-ratio <n>]` | Rank enabled vendors by weekly pacing surplus and return the recommended vendor |
 | `agentpacer ingest <claude\|agy>` | Read `statusLine` JSON from `stdin` and update `state.json` atomically |
-| `agentpacer notify <claude\|agy>` | Handle IDE/CLI `Stop` hooks cleanly (emit `{}` and trigger async background refresh when cooldown allows) |
+| `agentpacer notify <claude\|agy>` | Handle `Stop` hook events cleanly (emit `{}` and trigger async background refresh when cooldown allows) |
 | `agentpacer refresh [--provider <id>] [--force] [--json]` | Run zero-token active refresh via official CLI adapters |
 | `agentpacer serve [--port 47821] [--no-tray]` | Launch the tray app or headless loopback HTTP/SSE server |
-| `agentpacer setup <claude\|claude-ide\|agy\|agy-ide\|codex\|autostart> [--dry-run] [--uninstall]` | Non-destructively configure hooks or login autostart |
+| `agentpacer setup <claude\|claude-ide\|agy\|agy-ide\|codex\|autostart> [--dry-run] [--uninstall]` | Non-destructively configure hooks, zero-flash Antigravity IDE watcher, or login autostart |
 | `agentpacer doctor [--json]` | Emit redacted diagnostics for CLI availability, hook wiring, and service health |
 
 ## Local `/v1` Loopback API (`http://127.0.0.1:47821`)

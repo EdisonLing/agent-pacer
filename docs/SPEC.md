@@ -42,11 +42,12 @@ Developers using multiple subscription-based AI coding agents hit rolling sessio
 ## 3. System Architecture (3-Layer Design)
 
 ```text
-  Passive Sources & Turn Triggers (Instant, Zero Extra Calls)
-  ├── claude statusLine hook ──▶ `agentpacer ingest claude` ──┐
-  ├── agy statusLine hook    ──▶ `agentpacer ingest agy`    ──┼──▶ [Atomic State Store]
-  ├── ~/.codex/sessions/     ──▶ file watcher / tail scan   ──┘      (state.json)
-  └── IDE/2.0 Stop hooks     ──▶ `agentpacer notify <id>` ──▶ `POST /v1/refresh?async=true`
+  Passive Sources & Activity Triggers (Instant / Zero-Flash)
+  ├── claude statusLine hook                ──▶ `agentpacer ingest claude` ──┐
+  ├── agy statusLine hook                   ──▶ `agentpacer ingest agy`    ──┼──▶ [Atomic State Store]
+  ├── ~/.codex/sessions/                    ──▶ file watcher / tail scan   ──┘      (state.json)
+  ├── ~/.gemini/antigravity/conversations/  ──▶ mtime watcher (zero-flash) ──▶ `agy usage --json`
+  └── Claude IDE `Stop` hook                ──▶ `agentpacer notify claude` ──▶ `POST /v1/refresh?async=true`
                                                                            ▲
   Zero-Token Active Refresh (Window Open / Manual / On-Demand API)         │
   ├── Claude Code (`claude` `/usage` via ConPTY) ──────────────────────────┤
@@ -76,7 +77,7 @@ Each provider implements a unified adapter supporting passive telemetry and boun
 | :--- | :--- | :--- | :--- |
 | **Claude Code (`claude`)** | `statusLine` hook (`ingest claude`) + optional IDE `Stop` hook (`notify claude`) | Hidden ConPTY `/usage` probe | Non-destructive passthrough preserves user `statusLine`; IDE `Stop` skips if updated within 60s. |
 | **Codex CLI (`codex`)** | `notify` watcher + newest `rollout-*.jsonl` tail scan | `codex app-server --stdio` JSON-RPC (`account/rateLimits/read`) | Resolves native `codex.exe` directly on Windows (`CREATE_NO_WINDOW`) to prevent console flashes; strips account/credit fields. |
-| **Antigravity (`agy`)** | `statusLine` hook (`ingest agy`, `stack_with_default: true`) + global `hooks.json` `Stop` hook (`notify agy`) | `agy usage --json` | Supports Antigravity IDE / 2.0 / CLI live turn updates; normalizes model pools (`"gemini"`, `"claude_gpt"`). |
+| **Antigravity (`agy`)** | `statusLine` hook (`ingest agy`, `stack_with_default: true`) + zero-flash `~/.gemini/antigravity/conversations/` activity watcher | `agy usage --json` (`CREATE_NO_WINDOW`) | Pluggable IDE trigger (`ConversationsWatcher` active by default to avoid Windows `hooks.json` `cmd.exe` flash; `HooksJsonStop` retained cleanly for future toggle); normalizes model pools (`"gemini"`, `"claude_gpt"`). |
 
 ### 3.3 Interfaces & Desktop UX
 
@@ -84,7 +85,7 @@ Each provider implements a unified adapter supporting passive telemetry and boun
 - **Loopback HTTP & SSE API (`127.0.0.1:47821`):** Compact 5-endpoint `/v1` surface (`/v1/health`, `/v1/usage`, `/v1/recommend`, `/v1/refresh` with `?force=true` / `?async=true`, `/v1/events`) documented in [README.md](../README.md).
 - **Standalone Tray & Click-Through Overlay App (`agentpacer-tray`):** Built on Tauri 2 with Windows GUI subsystem (`windows_subsystem = "windows"`, zero console window):
   - **Tray & Standalone Window:** Tray tooltip summarizes lowest `% remaining` and countdown until reset across enabled vendors; the tray menu stays focused on 5 actions (**Open AgentPacer**, **Overlay Mode**, **Refresh Now**, **Settings & Live Hooks…**, **Quit**). Clicking opens a frameless custom-topbar window (`440×580` default, orientation-aware minimums with zero scrollbars, 8-way resize handles, close-to-tray `×`, dynamic vertical/horizontal card layout).
-  - **In-App Settings & Live Hooks Drawer (`⚙`):** Offers one-click switches for **Enabled Vendors** (`enabled_providers` in `config.toml`), **Claude CLI**, **Claude IDE**, **Antigravity CLI**, **Antigravity IDE / 2.0**, **Start on Login**, and **Display & Overlay** preferences (**Rings**, **Fade Overlay on Monitor**, **Agy 3P**, **Auto-Refresh on Reset**, **Visual Effects: Low | Glow**), plus a one-time dismissible footer prompt only when detected enabled CLIs still need live hooks.
+  - **In-App Settings & Live Hooks Drawer (`⚙`):** Offers one-click switches for **Enabled Vendors** (`enabled_providers` in `config.toml`), **Claude CLI**, **Claude IDE**, **Antigravity CLI**, **Antigravity IDE / 2.0** (zero-flash conversations watcher; no CLI binary required), **Start on Login**, and **Display & Overlay** preferences (**Rings**, **Fade Overlay on Monitor**, **Agy 3P**, **Auto-Refresh on Reset**, **Visual Effects: Low | Glow**), plus a one-time dismissible footer prompt only when detected enabled CLIs still need live hooks.
   - **Pixel-Locked Translucent Overlay:** Hides chrome and drawers in place via `visibility: hidden` / `display: none` so card geometry stays anchored at the exact same screen coordinates while enabling always-on-top cursor passthrough. Supports `Dim: Away` (fade unless hovered) and `Dim: Screen` (`overlay_fade_on_monitor` in `config.toml` — solid when cursor is on another display, fades when cursor enters the overlay's monitor).
   - **Quota Pacing, Visual Gauges & Priority Glow:** Toggleable progress bars (`Bars`) or circular SVG gauges (`Rings`) with white linear pace-target tick marks, optional `Agy 3P` pool visibility (`Off` by default for aligned cards), footer **Global Weekly Pacing** badge (`Week X% (+Y%)`) across staggered weekly resets, pacing-aware priority highlight/glow on the top recommended vendor, and a compact grey per-vendor age indicator (`now`, `<5m`, `<15m`, `<1h`, `<12h`, `>12h`) ticked locally from `observed_at`.
   - **Hybrid Reset Handling:** Passed resets immediately display optimistic `100% left` (`Reset (unverified)`). With **Auto-refresh** enabled (default on; persisted in `config.toml`), a single local timer verifies once `15s` post-reset while the window/overlay is visible; when off or hidden in the tray, zero refreshes fire.

@@ -3,14 +3,15 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use agentpacer_core::agy_ide::{
+    AgyIdeTriggerKind, active_agy_ide_backend, check_agy_hooks_json_stop,
+};
 use agentpacer_core::config::AppConfig;
 use agentpacer_core::paths::{
     agy_hooks_path, agy_settings_path, app_config_dir, app_data_dir, claude_settings_path,
     codex_sessions_dir, config_file_path, redact_home_path, state_file_path,
 };
-use agentpacer_core::setup::{
-    check_agy_hook, check_agy_ide_hook, check_claude_hook, check_claude_ide_hook,
-};
+use agentpacer_core::setup::{check_agy_hook, check_claude_hook, check_claude_ide_hook};
 use serde::Serialize;
 
 use super::configure_hidden_command;
@@ -41,6 +42,7 @@ struct DoctorReport {
     config_path: String,
     service_endpoint: String,
     service_reachable: bool,
+    legacy_agy_hooks_entry: bool,
 }
 
 /// Inspect installed vendor CLIs, hook wiring, state store, and service reachability (redacted).
@@ -55,6 +57,9 @@ pub fn run(json: bool) -> i32 {
     let claude_path = claude_settings_path();
     let agy_path = agy_settings_path();
     let agy_ide_path = agy_hooks_path();
+    let agy_ide = active_agy_ide_backend();
+    let legacy_agy_hooks_entry = agy_ide.kind() == AgyIdeTriggerKind::ConversationsWatcher
+        && check_agy_hooks_json_stop(agy_ide_path.as_deref());
 
     let hooks = vec![
         HookCheck {
@@ -83,10 +88,11 @@ pub fn run(json: bool) -> i32 {
         },
         HookCheck {
             provider: "agy-ide",
-            settings_path: agy_ide_path
+            settings_path: agy_ide
+                .target_path()
                 .as_deref()
                 .map(|p| redact_home_path(&p.to_string_lossy())),
-            configured: check_agy_ide_hook(agy_ide_path.as_deref()),
+            configured: agy_ide.is_configured(),
             passthrough_saved: false,
         },
     ];
@@ -110,6 +116,7 @@ pub fn run(json: bool) -> i32 {
         config_path: redact_home_path(&cfg_path.to_string_lossy()),
         service_endpoint,
         service_reachable,
+        legacy_agy_hooks_entry,
     };
 
     if json {
@@ -175,6 +182,11 @@ fn print_human(r: &DoctorReport) {
         },
         r.codex_sessions_dir.as_deref().unwrap_or("-")
     );
+    if r.legacy_agy_hooks_entry {
+        println!(
+            "  note: legacy hooks.json Stop entry detected; run 'agentpacer setup agy-ide' to clean up"
+        );
+    }
 }
 
 fn probe_cli(name: &'static str) -> CliCheck {

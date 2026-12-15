@@ -337,7 +337,10 @@
       const enabled = Boolean(map[target]);
       btn.dataset.enabled = String(enabled);
       setSwitchUi(btn, enabled);
-      btn.disabled = !status.cli_binary_available && target !== "autostart";
+      const targetRequiresCli =
+        target !== "autostart" &&
+        !(target === "agy-ide" && status.agy_ide_requires_cli === false);
+      btn.disabled = !status.cli_binary_available && targetRequiresCli;
     }
 
     const hintClaude = document.getElementById("hint-claude");
@@ -351,6 +354,16 @@
       hintAgy.textContent = status.agy_cli_installed
         ? "statusLine instant updates (CLI found)"
         : "agy CLI not found on PATH";
+    }
+    const hintAgyIde = document.getElementById("hint-agy-ide");
+    if (hintAgyIde) {
+      if (status.agy_ide_strategy === "conversations_watcher") {
+        hintAgyIde.textContent = status.agy_conversations_exists
+          ? "Zero-flash watcher (~/.gemini/antigravity/conversations)"
+          : "Zero-flash watcher (waiting for Antigravity folder)";
+      } else {
+        hintAgyIde.textContent = "Global hooks.json Stop trigger";
+      }
     }
     const hintCodex = document.getElementById("hint-codex");
     if (hintCodex) {
@@ -376,14 +389,18 @@
         if (!status.claude_hook) missing.push("Claude CLI");
         if (!status.claude_ide_hook) missing.push("Claude IDE");
       }
-      if (enabledProviders.includes("agy") && status.agy_cli_installed) {
-        if (!status.agy_hook) missing.push("Antigravity CLI");
+      if (enabledProviders.includes("agy") && (status.agy_cli_installed || status.agy_conversations_exists)) {
+        if (status.agy_cli_installed && !status.agy_hook) missing.push("Antigravity CLI");
         if (!status.agy_ide_hook) missing.push("Antigravity IDE");
       }
       const sig = missing.join(",");
       setupNudgeEl.dataset.sig = sig;
       const dismissed = Boolean(sig) && localStorage.getItem(DISMISSED_SETUP_KEY) === sig;
-      const showNudge = status.cli_binary_available && missing.length > 0 && !dismissed;
+      const missingNeedsCli = missing.some(
+        (item) => item !== "Antigravity IDE" || status.agy_ide_requires_cli !== false
+      );
+      const canRunNudge = status.cli_binary_available || !missingNeedsCli;
+      const showNudge = canRunNudge && missing.length > 0 && !dismissed;
       setupNudgeEl.classList.toggle("hidden", !showNudge);
       if (showNudge) {
         setupNudgeEnableBtn.textContent =

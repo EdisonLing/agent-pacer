@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use agentpacer_core::agy_ide::active_agy_ide_backend;
 use agentpacer_core::config::AppConfig;
 use agentpacer_core::paths::{app_config_dir, app_data_dir, config_file_path};
 use agentpacer_core::schema::{ProviderId, ProviderStatus, QuotaWindow, UsageReport};
@@ -119,11 +120,17 @@ fn get_setup_status() -> SetupStatus {
 fn set_setup_target(target: String, enabled: bool) -> Result<SetupStatus, String> {
     let parsed = HookTarget::from_str_id(&target)
         .ok_or_else(|| format!("unknown setup target: {target}"))?;
-    let cli_exe = match parsed {
-        HookTarget::Autostart => resolve_tray_executable(),
-        _ => resolve_cli_executable().ok_or_else(|| {
+    let requires_cli = match parsed {
+        HookTarget::Autostart => false,
+        HookTarget::AgyIde => active_agy_ide_backend().requires_cli_binary(),
+        HookTarget::Claude | HookTarget::ClaudeIde | HookTarget::Agy => true,
+    };
+    let cli_exe = if requires_cli {
+        resolve_cli_executable().ok_or_else(|| {
             "agentpacer.exe CLI binary not found next to tray app or on PATH; build or install agentpacer-cli first".to_string()
-        })?,
+        })?
+    } else {
+        resolve_cli_executable().unwrap_or_default()
     };
     let tray_exe = resolve_tray_executable();
     apply_setup(parsed, &cli_exe, &tray_exe, false, !enabled)?;

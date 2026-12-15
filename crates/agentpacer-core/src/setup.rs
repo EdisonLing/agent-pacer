@@ -7,10 +7,11 @@ use std::process::Command;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::agy_ide::{AgyIdeTriggerKind, active_agy_ide_backend, check_agy_hooks_json_stop};
 use crate::config::AppConfig;
 use crate::paths::{
-    agy_hooks_path, agy_settings_path, app_config_dir, claude_settings_path, codex_sessions_dir,
-    config_file_path, redact_home_path,
+    agy_conversations_dir, agy_settings_path, app_config_dir, claude_settings_path,
+    codex_sessions_dir, config_file_path, redact_home_path,
 };
 
 /// Supported hook and startup setup targets.
@@ -46,6 +47,9 @@ pub struct SetupStatus {
     pub claude_ide_hook: bool,
     pub agy_hook: bool,
     pub agy_ide_hook: bool,
+    pub agy_ide_strategy: AgyIdeTriggerKind,
+    pub agy_conversations_exists: bool,
+    pub agy_ide_requires_cli: bool,
     pub codex_sessions_exists: bool,
     pub autostart: bool,
     pub cli_binary_available: bool,
@@ -163,27 +167,7 @@ pub fn check_agy_hook(path: Option<&Path>) -> bool {
 
 /// Check whether Antigravity IDE / 2.0 / CLI `Stop` hook (`notify agy`) is configured in `hooks.json`.
 pub fn check_agy_ide_hook(path: Option<&Path>) -> bool {
-    path.and_then(|p| fs::read_to_string(p).ok())
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|v| {
-            let entry = v.get("agentpacer")?;
-            let enabled = entry
-                .get("enabled")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            let has_stop = entry
-                .get("Stop")
-                .and_then(Value::as_array)
-                .is_some_and(|arr| {
-                    arr.iter().any(|h| {
-                        h.get("command")
-                            .and_then(Value::as_str)
-                            .is_some_and(|cmd| cmd.contains("notify agy"))
-                    })
-                });
-            Some(enabled && has_stop)
-        })
-        .unwrap_or(false)
+    check_agy_hooks_json_stop(path)
 }
 
 /// Check whether Claude IDE / CLI `Stop` hook (`notify claude`) is configured in `settings.json`.
@@ -219,6 +203,7 @@ pub fn check_autostart_enabled() -> bool {
 
 /// Inspect installed vendor CLIs, configured hooks, Codex session logs, and autostart status.
 pub fn inspect_setup_status() -> SetupStatus {
+    let agy_ide = active_agy_ide_backend();
     SetupStatus {
         claude_cli_installed: which::which("claude").is_ok(),
         codex_cli_installed: which::which("codex").is_ok(),
@@ -226,7 +211,10 @@ pub fn inspect_setup_status() -> SetupStatus {
         claude_hook: check_claude_hook(claude_settings_path().as_deref()),
         claude_ide_hook: check_claude_ide_hook(claude_settings_path().as_deref()),
         agy_hook: check_agy_hook(agy_settings_path().as_deref()),
-        agy_ide_hook: check_agy_ide_hook(agy_hooks_path().as_deref()),
+        agy_ide_hook: agy_ide.is_configured(),
+        agy_ide_strategy: agy_ide.kind(),
+        agy_conversations_exists: agy_conversations_dir().is_some_and(|p| p.exists()),
+        agy_ide_requires_cli: agy_ide.requires_cli_binary(),
         codex_sessions_exists: codex_sessions_dir().is_some_and(|p| p.exists()),
         autostart: check_autostart_enabled(),
         cli_binary_available: resolve_cli_executable().is_some(),
@@ -246,7 +234,7 @@ pub fn apply_setup(
         HookTarget::Claude => setup_claude(&exe_str, dry_run, uninstall),
         HookTarget::ClaudeIde => setup_claude_ide(&exe_str, dry_run, uninstall),
         HookTarget::Agy => setup_agy(&exe_str, dry_run, uninstall),
-        HookTarget::AgyIde => setup_agy_ide(&exe_str, dry_run, uninstall),
+        HookTarget::AgyIde => active_agy_ide_backend().configure(&exe_str, dry_run, uninstall),
         HookTarget::Autostart => setup_autostart(tray_exe, dry_run, uninstall),
     }
 }
@@ -263,11 +251,11 @@ pub fn enable_all_detected_hooks(cli_exe: &Path) -> Result<SetupStatus, String> 
     }
     if has_agy {
         setup_agy(&exe_str, false, false)?;
-        setup_agy_ide(&exe_str, false, false)?;
+        active_agy_ide_backend().configure(&exe_str, false, false)?;
     }
     if !has_claude && !has_agy {
-        // Still allow Antigravity IDE/2.0 global hooks.json when only desktop IDE is used.
-        setup_agy_ide(&exe_str, false, false)?;
+        // Still configure Antigravity IDE/2.0 trigger when only desktop IDE is used.
+        active_agy_ide_backend().configure(&exe_str, false, false)?;
     }
 
     Ok(inspect_setup_status())
@@ -428,54 +416,6 @@ fn setup_agy(cli_exe: &str, dry_run: bool, uninstall: bool) -> Result<String, St
     Ok(format!(
         "Configured Antigravity statusLine in {} (stack_with_default: true)",
         redact_home_path(&settings_path.to_string_lossy())
-    ))
-}
-
-fn setup_agy_ide(cli_exe: &str, dry_run: bool, uninstall: bool) -> Result<String, String> {
-    let hooks_path =
-        agy_hooks_path().ok_or_else(|| "unable to resolve home directory".to_string())?;
-    let mut hooks = read_json_object(&hooks_path)?;
-
-    if uninstall {
-        hooks.remove("agentpacer");
-        if dry_run {
-            return Ok(format!(
-                "[dry-run] Would remove AgentPacer Stop hook from {}",
-                redact_home_path(&hooks_path.to_string_lossy())
-            ));
-        }
-        write_json_object(&hooks_path, &hooks)?;
-        return Ok(format!(
-            "Removed AgentPacer Stop hook from {}",
-            redact_home_path(&hooks_path.to_string_lossy())
-        ));
-    }
-
-    let notify_cmd = format_subcommand(cli_exe, "notify", "agy", false);
-    hooks.insert(
-        "agentpacer".to_string(),
-        json!({
-            "Stop": [
-                {
-                    "type": "command",
-                    "command": notify_cmd,
-                    "timeout": 5
-                }
-            ]
-        }),
-    );
-
-    if dry_run {
-        return Ok(format!(
-            "[dry-run] Would add Antigravity IDE/2.0/CLI Stop hook in {}",
-            redact_home_path(&hooks_path.to_string_lossy())
-        ));
-    }
-
-    write_json_object(&hooks_path, &hooks)?;
-    Ok(format!(
-        "Configured Antigravity Stop hook in {}",
-        redact_home_path(&hooks_path.to_string_lossy())
     ))
 }
 
