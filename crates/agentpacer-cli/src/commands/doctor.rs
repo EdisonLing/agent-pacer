@@ -190,7 +190,7 @@ fn print_human(r: &DoctorReport) {
 }
 
 fn probe_cli(name: &'static str) -> CliCheck {
-    let Ok(bin) = which::which(name) else {
+    let Some(bin) = agentpacer_core::providers::resolve_vendor_cli(name) else {
         return CliCheck {
             name,
             installed: false,

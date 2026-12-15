@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::CoreError;
 use crate::pacing::PacingMode;
 use crate::paths::{agy_conversations_dir, claude_settings_path, codex_home_dir};
+use crate::providers::resolve_vendor_cli;
 use crate::schema::ProviderId;
 
 fn default_enabled_providers() -> Vec<ProviderId> {
@@ -21,13 +22,14 @@ fn default_enabled_providers() -> Vec<ProviderId> {
 /// first-run UI still shows the full vendor lineup rather than an empty view.
 pub fn detect_installed_providers() -> Vec<ProviderId> {
     let mut detected = Vec::new();
-    if which::which("claude").is_ok() || claude_settings_path().is_some_and(|p| p.exists()) {
+    if resolve_vendor_cli("claude").is_some() || claude_settings_path().is_some_and(|p| p.exists())
+    {
         detected.push(ProviderId::Claude);
     }
-    if which::which("codex").is_ok() || codex_home_dir().is_some_and(|p| p.exists()) {
+    if resolve_vendor_cli("codex").is_some() || codex_home_dir().is_some_and(|p| p.exists()) {
         detected.push(ProviderId::Codex);
     }
-    if which::which("agy").is_ok() || agy_conversations_dir().is_some_and(|p| p.exists()) {
+    if resolve_vendor_cli("agy").is_some() || agy_conversations_dir().is_some_and(|p| p.exists()) {
         detected.push(ProviderId::Agy);
     }
     if detected.is_empty() {
@@ -133,19 +135,25 @@ impl AppConfig {
     }
 
     /// Load configuration from `path`, or initialize first-run defaults from detected tools
-    /// when `path` does not yet exist.
+    /// when `path` does not yet exist (opening visible on first launch and persisting `config.toml`).
     pub fn load_or_init_detected(path: &Path) -> Result<Self, CoreError> {
         if path.exists() {
             return Self::load_from(path);
         }
         let detected = detect_installed_providers();
-        let agy_detected =
-            which::which("agy").is_ok() || agy_conversations_dir().is_some_and(|p| p.exists());
-        Ok(Self {
+        let agy_detected = resolve_vendor_cli("agy").is_some()
+            || agy_conversations_dir().is_some_and(|p| p.exists());
+        let cfg = Self {
             enabled_providers: detected,
             agy_ide_watcher_enabled: agy_detected,
+            window: WindowStateConfig {
+                visible: true,
+                ..WindowStateConfig::default()
+            },
             ..Self::default()
-        })
+        };
+        let _ = cfg.save_to(path);
+        Ok(cfg)
     }
 
     /// Persist configuration atomically to `path`.
@@ -265,6 +273,9 @@ mod tests {
         let missing_cfg = dir.path().join("missing.toml");
         let fresh = AppConfig::load_or_init_detected(&missing_cfg).unwrap();
         assert!(!fresh.enabled_providers.is_empty());
+        assert!(fresh.window.visible);
+        assert!(missing_cfg.exists());
+        assert_eq!(AppConfig::load_from(&missing_cfg).unwrap(), fresh);
 
         let existing_cfg = dir.path().join("existing.toml");
         let custom = AppConfig {
@@ -277,5 +288,6 @@ mod tests {
         let loaded = AppConfig::load_or_init_detected(&existing_cfg).unwrap();
         assert_eq!(loaded.enabled_providers, vec![ProviderId::Codex]);
         assert!(!loaded.agy_ide_watcher_enabled);
+        assert!(!loaded.window.visible);
     }
 }

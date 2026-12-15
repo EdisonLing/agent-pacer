@@ -203,9 +203,9 @@ pub fn check_autostart_enabled() -> bool {
 pub fn inspect_setup_status() -> SetupStatus {
     let agy_ide = active_agy_ide_backend();
     SetupStatus {
-        claude_cli_installed: which::which("claude").is_ok(),
-        codex_cli_installed: which::which("codex").is_ok(),
-        agy_cli_installed: which::which("agy").is_ok(),
+        claude_cli_installed: crate::providers::resolve_vendor_cli("claude").is_some(),
+        codex_cli_installed: crate::providers::resolve_vendor_cli("codex").is_some(),
+        agy_cli_installed: crate::providers::resolve_vendor_cli("agy").is_some(),
         claude_hook: check_claude_hook(claude_settings_path().as_deref()),
         claude_ide_hook: check_claude_ide_hook(claude_settings_path().as_deref()),
         agy_hook: check_agy_hook(agy_settings_path().as_deref()),
@@ -241,8 +241,8 @@ pub fn apply_setup(
 /// Enable live CLI + IDE hooks strictly for tools detected on this machine.
 pub fn enable_all_detected_hooks(cli_exe: &Path) -> Result<SetupStatus, String> {
     let exe_str = cli_exe.to_string_lossy();
-    let has_claude = which::which("claude").is_ok();
-    let has_agy = which::which("agy").is_ok();
+    let has_claude = crate::providers::resolve_vendor_cli("claude").is_some();
+    let has_agy = crate::providers::resolve_vendor_cli("agy").is_some();
     let has_agy_ide = has_agy || agy_conversations_dir().is_some_and(|p| p.exists());
 
     if has_claude {

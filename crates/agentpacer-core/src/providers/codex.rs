@@ -211,7 +211,7 @@ pub fn parse_codex_app_server_output(
 
 /// Spawn `codex app-server --stdio` for a zero-token `account/rateLimits/read` call.
 pub async fn refresh_codex_rpc(timeout: Duration) -> Result<ProviderSnapshot, CoreError> {
-    let bin = which::which("codex").map_err(|_| {
+    let bin = crate::providers::resolve_vendor_cli("codex").ok_or_else(|| {
         CoreError::ProviderUnavailable(
             "codex CLI not found on PATH; install OpenAI Codex CLI to refresh codex quotas"
                 .to_string(),

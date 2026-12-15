@@ -193,7 +193,7 @@ pub async fn refresh_claude_pty(
     probe_dir: &Path,
     timeout: Duration,
 ) -> Result<ProviderSnapshot, CoreError> {
-    let bin = which::which("claude").map_err(|_| {
+    let bin = crate::providers::resolve_vendor_cli("claude").ok_or_else(|| {
         CoreError::ProviderUnavailable(
             "claude CLI not found on PATH; install Claude Code to refresh claude quotas"
                 .to_string(),
@@ -206,6 +206,38 @@ pub async fn refresh_claude_pty(
     handle
         .await
         .map_err(|e| CoreError::CommandFailed(format!("PTY worker panicked: {e}")))?
+}
+
+fn build_claude_pty_command(bin: &Path, probe_dir: &Path) -> CommandBuilder {
+    build_claude_pty_command_for_os(bin, probe_dir, cfg!(windows))
+}
+
+fn build_claude_pty_command_for_os(
+    bin: &Path,
+    probe_dir: &Path,
+    is_windows: bool,
+) -> CommandBuilder {
+    let ext = bin
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase);
+    let mut cmd = if is_windows && matches!(ext.as_deref(), Some("cmd" | "bat")) {
+        let mut c = CommandBuilder::new("cmd");
+        c.args([
+            "/C",
+            &bin.to_string_lossy(),
+            "--safe-mode",
+            "--strict-mcp-config",
+            "--ax-screen-reader",
+        ]);
+        c
+    } else {
+        let mut c = CommandBuilder::new(bin);
+        c.args(["--safe-mode", "--strict-mcp-config", "--ax-screen-reader"]);
+        c
+    };
+    cmd.cwd(probe_dir);
+    cmd
 }
 
 fn run_claude_pty_blocking(
@@ -225,9 +257,7 @@ fn run_claude_pty_blocking(
         })
         .map_err(|e| CoreError::CommandFailed(format!("failed to open PTY: {e}")))?;
 
-    let mut cmd = CommandBuilder::new(bin);
-    cmd.args(["--safe-mode", "--strict-mcp-config", "--ax-screen-reader"]);
-    cmd.cwd(probe_dir);
+    let cmd = build_claude_pty_command(bin, probe_dir);
 
     let mut child = pair
         .slave
@@ -795,5 +825,66 @@ Usage credits are off
         assert_eq!(snap_b.windows.len(), 2);
         assert_eq!(snap_b.windows[0].used_pct, 4.0);
         assert_eq!(snap_b.windows[1].used_pct, 14.0);
+    }
+
+    #[test]
+    fn builds_cmd_wrapper_for_windows_shims_only() {
+        let probe = Path::new("/tmp/probe");
+
+        let cmd_shim = Path::new(r"C:\Users\<user>\AppData\Roaming\npm\claude.cmd");
+        let built_cmd = build_claude_pty_command_for_os(cmd_shim, probe, true);
+        let argv_cmd: Vec<String> = built_cmd
+            .get_argv()
+            .iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            argv_cmd,
+            vec![
+                "cmd",
+                "/C",
+                r"C:\Users\<user>\AppData\Roaming\npm\claude.cmd",
+                "--safe-mode",
+                "--strict-mcp-config",
+                "--ax-screen-reader",
+            ]
+        );
+
+        let bat_shim = Path::new(r"C:\Users\<user>\bin\CLAUDE.BAT");
+        let built_bat = build_claude_pty_command_for_os(bat_shim, probe, true);
+        let argv_bat: Vec<String> = built_bat
+            .get_argv()
+            .iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(argv_bat[0], "cmd");
+        assert_eq!(argv_bat[1], "/C");
+        assert_eq!(argv_bat[2], r"C:\Users\<user>\bin\CLAUDE.BAT");
+
+        let native_exe = Path::new(r"C:\Users\<user>\.local\bin\claude.exe");
+        let built_exe = build_claude_pty_command_for_os(native_exe, probe, true);
+        let argv_exe: Vec<String> = built_exe
+            .get_argv()
+            .iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            argv_exe,
+            vec![
+                r"C:\Users\<user>\.local\bin\claude.exe",
+                "--safe-mode",
+                "--strict-mcp-config",
+                "--ax-screen-reader",
+            ]
+        );
+
+        let posix = Path::new("/usr/local/bin/claude.cmd");
+        let built_posix = build_claude_pty_command_for_os(posix, probe, false);
+        let argv_posix: Vec<String> = built_posix
+            .get_argv()
+            .iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(argv_posix[0], "/usr/local/bin/claude.cmd");
     }
 }

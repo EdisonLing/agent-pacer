@@ -1,6 +1,8 @@
 //! Google Antigravity (`agy`) telemetry adapter (`statusLine` passive + `agy usage --json` active).
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -216,18 +218,50 @@ pub fn parse_agy_usage_json(
     })
 }
 
+pub(crate) fn agy_usage_program_and_args(
+    bin: &Path,
+    is_windows: bool,
+) -> (OsString, Vec<OsString>) {
+    let ext = bin
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase);
+    if is_windows && matches!(ext.as_deref(), Some("cmd" | "bat")) {
+        (
+            OsString::from("cmd"),
+            vec![
+                OsString::from("/C"),
+                bin.as_os_str().to_os_string(),
+                OsString::from("usage"),
+                OsString::from("--json"),
+            ],
+        )
+    } else {
+        (
+            bin.as_os_str().to_os_string(),
+            vec![OsString::from("usage"), OsString::from("--json")],
+        )
+    }
+}
+
+fn build_agy_usage_command(bin: &Path) -> tokio::process::Command {
+    let (program, args) = agy_usage_program_and_args(bin, cfg!(windows));
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args);
+    cmd
+}
+
 /// Run `agy usage --json` as a bounded zero-token child process.
 pub async fn refresh_agy_cli_json(timeout: Duration) -> Result<ProviderSnapshot, CoreError> {
-    let bin = which::which("agy").map_err(|_| {
+    let bin = crate::providers::resolve_vendor_cli("agy").ok_or_else(|| {
         CoreError::ProviderUnavailable(
             "agy CLI not found on PATH; install Antigravity CLI to refresh agy quotas".to_string(),
         )
     })?;
 
-    let mut cmd = tokio::process::Command::new(bin);
+    let mut cmd = build_agy_usage_command(&bin);
     configure_hidden_tokio_command(&mut cmd);
-    cmd.args(["usage", "--json"])
-        .stdin(Stdio::null())
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -342,5 +376,41 @@ mod tests {
         assert_eq!(snap.windows[3].name, "7d");
         assert!((snap.windows[3].used_pct - 42.0).abs() < 1e-6);
         assert!(snap.windows[3].resets_at.is_some());
+    }
+
+    #[test]
+    fn agy_usage_command_wraps_windows_cmd_and_bat_shims() {
+        let cmd_path = Path::new(r"C:\tools\npm\agy.cmd");
+        let (prog, args) = agy_usage_program_and_args(cmd_path, true);
+        assert_eq!(prog, OsString::from("cmd"));
+        assert_eq!(
+            args,
+            vec![
+                OsString::from("/C"),
+                OsString::from(r"C:\tools\npm\agy.cmd"),
+                OsString::from("usage"),
+                OsString::from("--json"),
+            ]
+        );
+
+        let bat_path = Path::new(r"C:\tools\agy.BAT");
+        let (prog_bat, args_bat) = agy_usage_program_and_args(bat_path, true);
+        assert_eq!(prog_bat, OsString::from("cmd"));
+        assert_eq!(args_bat[1], OsString::from(r"C:\tools\agy.BAT"));
+
+        let exe_path = Path::new(r"C:\tools\agy.exe");
+        let (prog_exe, args_exe) = agy_usage_program_and_args(exe_path, true);
+        assert_eq!(prog_exe, OsString::from(r"C:\tools\agy.exe"));
+        assert_eq!(
+            args_exe,
+            vec![OsString::from("usage"), OsString::from("--json")]
+        );
+
+        let (prog_posix, args_posix) = agy_usage_program_and_args(cmd_path, false);
+        assert_eq!(prog_posix, OsString::from(r"C:\tools\npm\agy.cmd"));
+        assert_eq!(
+            args_posix,
+            vec![OsString::from("usage"), OsString::from("--json")]
+        );
     }
 }
