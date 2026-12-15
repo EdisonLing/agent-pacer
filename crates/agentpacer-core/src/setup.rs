@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::process::Command;
 
 use serde::Serialize;
@@ -127,15 +128,11 @@ pub fn resolve_tray_executable() -> PathBuf {
     which::which("agentpacer-tray").unwrap_or_else(|_| PathBuf::from(fallback_name))
 }
 
+#[cfg(windows)]
 fn configure_hidden_std_command(cmd: &mut Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    #[cfg(not(windows))]
-    let _ = cmd;
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
 fn check_statusline_hook(path: Option<&Path>, needle: &str) -> bool {

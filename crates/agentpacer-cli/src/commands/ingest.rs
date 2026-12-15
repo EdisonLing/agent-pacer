@@ -1,4 +1,5 @@
 use std::io::{self, Read, Write};
+#[cfg(any(windows, test))]
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -70,6 +71,7 @@ fn run_passthrough(provider: IngestProviderArg, command_line: &str, raw_stdin: &
     }
 }
 
+#[cfg(any(windows, test))]
 fn is_windows_wsl_bash_stub(path: &Path) -> bool {
     let lower = path.to_string_lossy().to_ascii_lowercase();
     lower.contains("\\system32\\")
@@ -78,6 +80,7 @@ fn is_windows_wsl_bash_stub(path: &Path) -> bool {
         || lower.contains("/windowsapps/")
 }
 
+#[cfg(any(windows, test))]
 fn pick_first_non_wsl_bash<I: IntoIterator<Item = std::path::PathBuf>>(
     candidates: I,
 ) -> Option<std::path::PathBuf> {
