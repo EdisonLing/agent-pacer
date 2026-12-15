@@ -8,7 +8,7 @@
 
 - **Zero-Token Telemetry:**
   - **Claude Code (`claude`):** Passive `statusLine` hook ingestion + optional IDE `Stop` hook (`notify claude`) + zero-token ConPTY `/usage` refresh.
-  - **OpenAI Codex CLI (`codex`):** Passive `~/.codex/sessions/.../rollout-*.jsonl` tail watcher + zero-token `codex app-server --stdio` (`account/rateLimits/read`) refresh.
+  - **OpenAI Codex CLI & App (`codex`):** Passive `~/.codex/sessions/.../rollout-*.jsonl` tail watcher + zero-flash `~/.codex/` desktop app WAL activity watcher + zero-token `codex app-server --stdio` (`account/rateLimits/read`) refresh.
   - **Google Antigravity (`agy`):** Passive `statusLine` hook ingestion + zero-flash `~/.gemini/antigravity/conversations/` activity watcher (pluggable backend with `hooks.json` `Stop` preserved cleanly) + zero-token `agy usage --json` refresh.
 - **Zero Periodic Background Polling:** Active refreshes run only on tray open, manual refresh, or on-demand API/CLI calls, protected by single-flight coalescing and a `30s` per-provider cooldown (`10s` hard safety floor).
 - **Countdown-First Remaining Capacity:** Taskbar tooltip, desktop cards, CLI output, and `/v1/usage` emphasize **% remaining** (`76% left`) and remaining time until reset (`resets_in_human`, e.g. `3h 45m`, `1d 22h`) alongside exact UTC `resets_at` timestamps.

@@ -119,11 +119,15 @@ pub fn claude_probe_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("claude-probe")
 }
 
-pub fn codex_sessions_dir() -> Option<PathBuf> {
+pub fn codex_home_dir() -> Option<PathBuf> {
     if let Some(codex_home) = std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(codex_home).join("sessions"));
+        return Some(PathBuf::from(codex_home));
     }
-    home_dir().map(|h| h.join(".codex").join("sessions"))
+    home_dir().map(|h| h.join(".codex"))
+}
+
+pub fn codex_sessions_dir() -> Option<PathBuf> {
+    codex_home_dir().map(|h| h.join("sessions"))
 }
 
 pub fn claude_settings_path() -> Option<PathBuf> {

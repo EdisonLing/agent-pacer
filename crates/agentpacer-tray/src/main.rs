@@ -241,7 +241,7 @@ fn parse_port_arg(default_port: u16) -> u16 {
 
 fn main() {
     let cfg_path = config_file_path(&app_config_dir());
-    let cfg = AppConfig::load_from(&cfg_path).unwrap_or_default();
+    let cfg = AppConfig::load_or_init_detected(&cfg_path).unwrap_or_default();
     let port = parse_port_arg(cfg.port);
     let mut srv_cfg = ServerConfig::from(&cfg);
     srv_cfg.port = port;

@@ -380,15 +380,35 @@
       autostart: status.autostart,
     };
 
+    const detectedMap = {
+      claude: Boolean(status.claude_cli_installed),
+      "claude-ide": Boolean(status.claude_cli_installed),
+      agy: Boolean(status.agy_cli_installed),
+      "agy-ide": Boolean(status.agy_cli_installed || status.agy_conversations_exists),
+      autostart: true,
+    };
+
     for (const btn of document.querySelectorAll("[data-setup-target]")) {
       const target = btn.dataset.setupTarget;
       const enabled = Boolean(map[target]);
+      const detected = Boolean(detectedMap[target]);
       btn.dataset.enabled = String(enabled);
       setSwitchUi(btn, enabled);
       const targetRequiresCli =
         target !== "autostart" &&
         !(target === "agy-ide" && status.agy_ide_requires_cli === false);
-      btn.disabled = !status.cli_binary_available && targetRequiresCli;
+      const cliMissing = !status.cli_binary_available && targetRequiresCli;
+      const toolMissing = !detected && !enabled;
+      btn.disabled = cliMissing || toolMissing;
+      btn.title = toolMissing ? "Tool not detected on this machine" : "";
+    }
+
+    if (enableAllHooksBtn) {
+      const anyDetected = Boolean(
+        status.claude_cli_installed || status.agy_cli_installed || status.agy_conversations_exists
+      );
+      const needsCli = Boolean(status.claude_cli_installed || status.agy_cli_installed);
+      enableAllHooksBtn.disabled = !anyDetected || (needsCli && !status.cli_binary_available);
     }
 
     const hintClaude = document.getElementById("hint-claude");
@@ -396,6 +416,12 @@
       hintClaude.textContent = status.claude_cli_installed
         ? "statusLine instant updates (CLI found)"
         : "Claude CLI not found on PATH";
+    }
+    const hintClaudeIde = document.getElementById("hint-claude-ide");
+    if (hintClaudeIde) {
+      hintClaudeIde.textContent = status.claude_cli_installed
+        ? "VS Code / JetBrains Stop hook"
+        : "Claude CLI not detected";
     }
     const hintAgy = document.getElementById("hint-agy");
     if (hintAgy) {
@@ -408,20 +434,21 @@
       if (status.agy_ide_strategy === "conversations_watcher") {
         hintAgyIde.textContent = status.agy_conversations_exists
           ? "Zero-flash watcher (~/.gemini/antigravity/conversations)"
-          : "Zero-flash watcher (waiting for Antigravity folder)";
+          : "Antigravity folder not detected";
       } else {
         hintAgyIde.textContent = "Global hooks.json Stop trigger";
       }
     }
+    const codexDetected = Boolean(status.codex_sessions_exists || status.codex_home_exists);
     const hintCodex = document.getElementById("hint-codex");
     if (hintCodex) {
-      hintCodex.textContent = status.codex_sessions_exists
-        ? "Watching ~/.codex/sessions"
-        : "Sessions folder not created yet";
+      hintCodex.textContent = codexDetected
+        ? "Watching ~/.codex (CLI & app)"
+        : "Codex not detected yet";
     }
     if (codexHookBadgeEl) {
-      codexHookBadgeEl.textContent = status.codex_sessions_exists ? "Active" : "Waiting";
-      codexHookBadgeEl.classList.toggle("missing", !status.codex_sessions_exists);
+      codexHookBadgeEl.textContent = codexDetected ? "Active" : "Waiting";
+      codexHookBadgeEl.classList.toggle("missing", !codexDetected);
     }
 
     if (!status.cli_binary_available) {

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::agy_ide::{AgyIdeTriggerKind, active_agy_ide_backend, check_agy_hooks_json_stop};
 use crate::config::AppConfig;
 use crate::paths::{
-    agy_conversations_dir, agy_settings_path, app_config_dir, claude_settings_path,
+    agy_conversations_dir, agy_settings_path, app_config_dir, claude_settings_path, codex_home_dir,
     codex_sessions_dir, config_file_path, redact_home_path,
 };
 
@@ -52,6 +52,7 @@ pub struct SetupStatus {
     pub agy_conversations_exists: bool,
     pub agy_ide_requires_cli: bool,
     pub codex_sessions_exists: bool,
+    pub codex_home_exists: bool,
     pub autostart: bool,
     pub cli_binary_available: bool,
 }
@@ -213,6 +214,7 @@ pub fn inspect_setup_status() -> SetupStatus {
         agy_conversations_exists: agy_conversations_dir().is_some_and(|p| p.exists()),
         agy_ide_requires_cli: agy_ide.requires_cli_binary(),
         codex_sessions_exists: codex_sessions_dir().is_some_and(|p| p.exists()),
+        codex_home_exists: codex_home_dir().is_some_and(|p| p.exists()),
         autostart: check_autostart_enabled(),
         cli_binary_available: resolve_cli_executable().is_some(),
     }
@@ -236,11 +238,12 @@ pub fn apply_setup(
     }
 }
 
-/// Enable live CLI + IDE hooks for every detected vendor CLI (`claude` and/or `agy`).
+/// Enable live CLI + IDE hooks strictly for tools detected on this machine.
 pub fn enable_all_detected_hooks(cli_exe: &Path) -> Result<SetupStatus, String> {
     let exe_str = cli_exe.to_string_lossy();
     let has_claude = which::which("claude").is_ok();
     let has_agy = which::which("agy").is_ok();
+    let has_agy_ide = has_agy || agy_conversations_dir().is_some_and(|p| p.exists());
 
     if has_claude {
         setup_claude(&exe_str, false, false)?;
@@ -248,10 +251,8 @@ pub fn enable_all_detected_hooks(cli_exe: &Path) -> Result<SetupStatus, String> 
     }
     if has_agy {
         setup_agy(&exe_str, false, false)?;
-        active_agy_ide_backend().configure(&exe_str, false, false)?;
     }
-    if !has_claude && !has_agy {
-        // Still configure Antigravity IDE/2.0 trigger when only desktop IDE is used.
+    if has_agy_ide {
         active_agy_ide_backend().configure(&exe_str, false, false)?;
     }
 

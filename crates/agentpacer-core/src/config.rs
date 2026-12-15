@@ -8,10 +8,33 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
 use crate::pacing::PacingMode;
+use crate::paths::{agy_conversations_dir, claude_settings_path, codex_home_dir};
 use crate::schema::ProviderId;
 
 fn default_enabled_providers() -> Vec<ProviderId> {
     vec![ProviderId::Claude, ProviderId::Codex, ProviderId::Agy]
+}
+
+/// Detect which AI coding agent vendors appear installed on this machine.
+///
+/// Falls back to [`default_enabled_providers`] when none are detected so a clean
+/// first-run UI still shows the full vendor lineup rather than an empty view.
+pub fn detect_installed_providers() -> Vec<ProviderId> {
+    let mut detected = Vec::new();
+    if which::which("claude").is_ok() || claude_settings_path().is_some_and(|p| p.exists()) {
+        detected.push(ProviderId::Claude);
+    }
+    if which::which("codex").is_ok() || codex_home_dir().is_some_and(|p| p.exists()) {
+        detected.push(ProviderId::Codex);
+    }
+    if which::which("agy").is_ok() || agy_conversations_dir().is_some_and(|p| p.exists()) {
+        detected.push(ProviderId::Agy);
+    }
+    if detected.is_empty() {
+        default_enabled_providers()
+    } else {
+        detected
+    }
 }
 
 fn default_true() -> bool {
@@ -107,6 +130,22 @@ impl AppConfig {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(err) => Err(CoreError::Io(err)),
         }
+    }
+
+    /// Load configuration from `path`, or initialize first-run defaults from detected tools
+    /// when `path` does not yet exist.
+    pub fn load_or_init_detected(path: &Path) -> Result<Self, CoreError> {
+        if path.exists() {
+            return Self::load_from(path);
+        }
+        let detected = detect_installed_providers();
+        let agy_detected =
+            which::which("agy").is_ok() || agy_conversations_dir().is_some_and(|p| p.exists());
+        Ok(Self {
+            enabled_providers: detected,
+            agy_ide_watcher_enabled: agy_detected,
+            ..Self::default()
+        })
     }
 
     /// Persist configuration atomically to `path`.
@@ -218,5 +257,25 @@ mod tests {
         assert!(loaded.provider_weights.is_empty());
         assert_eq!(loaded.pacing_mode, PacingMode::Linear);
         assert_eq!(loaded.window, WindowStateConfig::default());
+    }
+
+    #[test]
+    fn load_or_init_detected_preserves_existing_file_and_never_returns_empty_providers() {
+        let dir = tempdir().unwrap();
+        let missing_cfg = dir.path().join("missing.toml");
+        let fresh = AppConfig::load_or_init_detected(&missing_cfg).unwrap();
+        assert!(!fresh.enabled_providers.is_empty());
+
+        let existing_cfg = dir.path().join("existing.toml");
+        let custom = AppConfig {
+            enabled_providers: vec![ProviderId::Codex],
+            agy_ide_watcher_enabled: false,
+            ..AppConfig::default()
+        };
+        custom.save_to(&existing_cfg).unwrap();
+
+        let loaded = AppConfig::load_or_init_detected(&existing_cfg).unwrap();
+        assert_eq!(loaded.enabled_providers, vec![ProviderId::Codex]);
+        assert!(!loaded.agy_ide_watcher_enabled);
     }
 }
