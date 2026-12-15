@@ -185,3 +185,5 @@ curl -s -X POST "http://127.0.0.1:47821/v1/refresh?force=true" \
 ## Copyright & Licensing
 
 All Rights Reserved. This repository is source-visible for portfolio review only; no open-source license is granted for redistribution or derivative use.
+
+*Independent project; not affiliated with or endorsed by Anthropic, OpenAI, or Google. All product names and trademarks remain the property of their respective owners.*
