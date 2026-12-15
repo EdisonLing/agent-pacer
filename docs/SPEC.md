@@ -75,9 +75,9 @@ Each provider implements a unified adapter supporting passive telemetry and boun
 
 | Provider | Passive Source | Zero-Token Active Refresh | Notes |
 | :--- | :--- | :--- | :--- |
-| **Claude Code (`claude`)** | `statusLine` hook (`ingest claude`) + optional IDE `Stop` hook (`notify claude`) | Hidden ConPTY `/usage` probe | Non-destructive passthrough preserves user `statusLine`; IDE `Stop` skips if updated within 60s; resolves fallback Windows install paths and wraps `.cmd`/`.bat` shims via `cmd /C`. |
+| **Claude Code (`claude`)** | `statusLine` hook (`ingest claude`) + optional IDE `Stop` hook (`notify claude`) | Hidden ConPTY `/usage` probe | Non-destructive passthrough preserves user `statusLine`; IDE `Stop` skips if updated within 60s; resolves fallback Windows install paths, sets `DISABLE_AUTOUPDATER=1`, and wraps `.cmd`/`.bat` shims via `cmd /C`. |
 | **Codex CLI (`codex`)** | Newest `rollout-*.jsonl` tail scan + `~/.codex/` desktop app SQLite WAL activity watcher | `codex app-server --stdio` JSON-RPC (`account/rateLimits/read`) | Resolves native `codex.exe` directly on Windows (`CREATE_NO_WINDOW`) to prevent console flashes; refreshes Codex desktop/ChatGPT app turns without reading SQLite DB contents; strips account/credit fields. |
-| **Antigravity (`agy`)** | `statusLine` hook (`ingest agy`, `stack_with_default: true`) + zero-flash `~/.gemini/antigravity/conversations/` activity watcher | `agy usage --json` (`CREATE_NO_WINDOW`) | Pluggable IDE trigger (`ConversationsWatcher` active by default to avoid Windows `hooks.json` `cmd.exe` flash; `HooksJsonStop` retained cleanly for future toggle); wraps `.cmd`/`.bat` shims via `cmd /C` on Windows; normalizes model pools (`"gemini"`, `"claude_gpt"`). |
+| **Antigravity (`agy`)** | `statusLine` hook (`ingest agy`, `stack_with_default: true`) + zero-flash `~/.gemini/antigravity/conversations/` activity watcher | `agy usage --json` (`CREATE_NO_WINDOW`) | Pluggable IDE trigger (`ConversationsWatcher` active by default to avoid Windows `hooks.json` `cmd.exe` flash; `HooksJsonStop` retained cleanly for future toggle); sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` + temp working directory to suppress background updater/git console flashes; wraps `.cmd`/`.bat` shims via `cmd /C` on Windows; normalizes model pools (`"gemini"`, `"claude_gpt"`). |
 
 ### 3.3 Interfaces & Desktop UX
 

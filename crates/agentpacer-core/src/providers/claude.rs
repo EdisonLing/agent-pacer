@@ -236,6 +236,7 @@ fn build_claude_pty_command_for_os(
         c.args(["--safe-mode", "--strict-mcp-config", "--ax-screen-reader"]);
         c
     };
+    cmd.env("DISABLE_AUTOUPDATER", "1");
     cmd.cwd(probe_dir);
     cmd
 }
@@ -886,5 +887,9 @@ Usage credits are off
             .map(|s| s.to_string_lossy().into_owned())
             .collect();
         assert_eq!(argv_posix[0], "/usr/local/bin/claude.cmd");
+        assert_eq!(
+            built_exe.get_env("DISABLE_AUTOUPDATER"),
+            Some(std::ffi::OsStr::new("1"))
+        );
     }
 }

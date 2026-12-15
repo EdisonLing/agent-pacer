@@ -247,7 +247,9 @@ pub(crate) fn agy_usage_program_and_args(
 fn build_agy_usage_command(bin: &Path) -> tokio::process::Command {
     let (program, args) = agy_usage_program_and_args(bin, cfg!(windows));
     let mut cmd = tokio::process::Command::new(program);
-    cmd.args(args);
+    cmd.args(args)
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        .current_dir(std::env::temp_dir());
     cmd
 }
 
@@ -411,6 +413,21 @@ mod tests {
         assert_eq!(
             args_posix,
             vec![OsString::from("usage"), OsString::from("--json")]
+        );
+    }
+
+    #[test]
+    fn build_agy_usage_command_disables_auto_updater_and_uses_temp_cwd() {
+        let cmd = build_agy_usage_command(Path::new("agy"));
+        let std_cmd = cmd.as_std();
+        let disable_update = std_cmd
+            .get_envs()
+            .find(|(k, _)| *k == std::ffi::OsStr::new("AGY_CLI_DISABLE_AUTO_UPDATE"))
+            .and_then(|(_, v)| v);
+        assert_eq!(disable_update, Some(std::ffi::OsStr::new("true")));
+        assert_eq!(
+            std_cmd.get_current_dir(),
+            Some(std::env::temp_dir().as_path())
         );
     }
 }
