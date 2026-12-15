@@ -1,6 +1,8 @@
 //! Provider telemetry adapters for Claude Code, Codex CLI, and Google Antigravity.
 
-use std::path::{Path, PathBuf};
+#[cfg(any(windows, test))]
+use std::path::Path;
+use std::path::PathBuf;
 
 #[cfg(windows)]
 use crate::paths::home_dir;
