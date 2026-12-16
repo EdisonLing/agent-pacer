@@ -545,7 +545,7 @@ body.effects-glow .bar-pace-deficit {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-bottom: 2px;
+  padding-bottom: 8px;
   border-bottom: 1px solid rgba(51, 65, 85, 0.55);
 }
 
@@ -598,11 +598,10 @@ body.effects-glow .bar-pace-deficit {
 }
 
 .setting-desc {
-  font-size: 10.5px;
+  font-size: 12px;
+  line-height: 1.35;
   color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
 }
 
 .switch-btn {
