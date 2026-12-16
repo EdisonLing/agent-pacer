@@ -466,13 +466,12 @@ pub fn recommend_providers(report: &UsageReport, opts: &RecommendOptions) -> Rec
         }
 
         let (w5h_opt, w7d_opt) = primary_windows(p);
-        let rem_5h = w5h_opt.map(|w| {
-            if w.reset_passed {
-                100.0
-            } else {
-                w.remaining_pct.clamp(0.0, 100.0)
-            }
-        });
+        let rem_5h = match w5h_opt {
+            Some(w) if w.reset_passed => Some(100.0),
+            Some(w) => Some(w.remaining_pct.clamp(0.0, 100.0)),
+            None if w7d_opt.is_some() => Some(100.0),
+            None => None,
+        };
         let rem_7d = w7d_opt.map(|w| w.remaining_pct.clamp(0.0, 100.0));
         let resets_7d_at = w7d_opt.and_then(|w| w.resets_at);
         let resets_7d_in_human = w7d_opt.and_then(|w| w.resets_in_human.clone());
@@ -503,8 +502,8 @@ pub fn recommend_providers(report: &UsageReport, opts: &RecommendOptions) -> Rec
             && p.stale_seconds.is_none_or(|s| s > max_stale)
         {
             ineligible_reason = Some(format!("snapshot older than {max_stale}s"));
-        } else if w5h_opt.is_none() || w7d_opt.is_none() {
-            ineligible_reason = Some("missing 5h or 7d window".to_string());
+        } else if w7d_opt.is_none() {
+            ineligible_reason = Some("missing 7d window".to_string());
         } else if rem_5h.is_none_or(|v| v <= opts.min_5h_pct) {
             ineligible_reason = Some(format!(
                 "5h remaining ({:.0}%) <= {:.0}% floor",
@@ -1115,5 +1114,119 @@ mod tests {
         let rec = recommend_providers(&report, &RecommendOptions::default());
         assert_eq!(rec.pacing_mode, Some(PacingMode::Smart));
         assert_eq!(rec.recommended, Some(ProviderId::Agy));
+    }
+
+    #[test]
+    fn recommend_treats_omitted_5h_window_as_full_runway() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 15, 22, 0, 0).unwrap();
+        let make_providers = || {
+            vec![
+                // Claude Code: statusLine omitted five_hour (untouched 5h), 7d at 100% with 5d 16h left
+                ProviderReport {
+                    provider: ProviderId::Claude,
+                    status: ProviderStatus::Ok,
+                    freshness: Freshness::Recent,
+                    source: None,
+                    observed_at: Some(now - chrono::Duration::minutes(30)),
+                    stale_seconds: Some(1800),
+                    windows: vec![mk_win(
+                        "7d",
+                        None,
+                        100.0,
+                        Some(now + chrono::Duration::hours(5 * 24 + 16)),
+                        now,
+                        false,
+                    )],
+                    error: None,
+                },
+                // Codex CLI: 5h & 7d both 100%, 7d resets later (6d 20h left)
+                ProviderReport {
+                    provider: ProviderId::Codex,
+                    status: ProviderStatus::Ok,
+                    freshness: Freshness::Recent,
+                    source: None,
+                    observed_at: Some(now - chrono::Duration::hours(3)),
+                    stale_seconds: Some(10_800),
+                    windows: vec![
+                        mk_win(
+                            "5h",
+                            None,
+                            100.0,
+                            Some(now + chrono::Duration::minutes(95)),
+                            now,
+                            false,
+                        ),
+                        mk_win(
+                            "7d",
+                            None,
+                            100.0,
+                            Some(now + chrono::Duration::hours(6 * 24 + 20)),
+                            now,
+                            false,
+                        ),
+                    ],
+                    error: None,
+                },
+                // Antigravity: 5h 100%, 7d behind pace (42% remaining, 4d 14h left)
+                ProviderReport {
+                    provider: ProviderId::Agy,
+                    status: ProviderStatus::Ok,
+                    freshness: Freshness::Recent,
+                    source: None,
+                    observed_at: Some(now - chrono::Duration::hours(2)),
+                    stale_seconds: Some(7200),
+                    windows: vec![
+                        mk_win(
+                            "5h",
+                            Some("gemini"),
+                            100.0,
+                            Some(now + chrono::Duration::minutes(47)),
+                            now,
+                            false,
+                        ),
+                        mk_win(
+                            "7d",
+                            Some("gemini"),
+                            42.0,
+                            Some(now + chrono::Duration::hours(4 * 24 + 14)),
+                            now,
+                            false,
+                        ),
+                    ],
+                    error: None,
+                },
+            ]
+        };
+
+        let linear_report = UsageReport {
+            schema_version: SCHEMA_VERSION,
+            generated_at: now,
+            pacing_mode: Some(PacingMode::Linear),
+            global_pacing: None,
+            recommended: None,
+            providers: make_providers(),
+        };
+        let linear_rec = recommend_providers(&linear_report, &RecommendOptions::default());
+        assert_eq!(linear_rec.recommended, Some(ProviderId::Claude));
+        let claude_entry = linear_rec
+            .ranked
+            .iter()
+            .find(|r| r.provider == ProviderId::Claude)
+            .unwrap();
+        assert!(claude_entry.eligible);
+        assert_eq!(claude_entry.remaining_5h_pct, Some(100.0));
+
+        let mut smart_providers = make_providers();
+        apply_smart_weekly_pacing(&mut smart_providers, &BTreeMap::new());
+        let smart_report = UsageReport {
+            schema_version: SCHEMA_VERSION,
+            generated_at: now,
+            pacing_mode: Some(PacingMode::Smart),
+            global_pacing: None,
+            recommended: None,
+            providers: smart_providers,
+        };
+        let smart_rec = recommend_providers(&smart_report, &RecommendOptions::default());
+        assert_eq!(smart_rec.recommended, Some(ProviderId::Claude));
     }
 }

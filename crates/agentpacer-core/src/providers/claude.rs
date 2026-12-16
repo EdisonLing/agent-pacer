@@ -50,6 +50,7 @@ pub fn parse_claude_statusline(
     };
 
     let mut windows = Vec::new();
+    let mut has_five = false;
     if let Some(five) = limits.five_hour
         && let Some(used_pct) = five.used_percentage
     {
@@ -60,10 +61,20 @@ pub fn parse_claude_statusline(
             used_pct,
             resets_at: epoch_secs_opt(five.resets_at),
         });
+        has_five = true;
     }
     if let Some(seven) = limits.seven_day
         && let Some(used_pct) = seven.used_percentage
     {
+        if !has_five {
+            windows.push(StoredWindow {
+                name: "5h".to_string(),
+                model_group: None,
+                window_minutes: Some(300),
+                used_pct: 0.0,
+                resets_at: None,
+            });
+        }
         windows.push(StoredWindow {
             name: "7d".to_string(),
             model_group: None,
@@ -891,5 +902,28 @@ Usage credits are off
             built_exe.get_env("DISABLE_AUTOUPDATER"),
             Some(std::ffi::OsStr::new("1"))
         );
+    }
+
+    #[test]
+    fn synthesizes_untouched_5h_when_statusline_only_reports_7d() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 15, 22, 0, 0).unwrap();
+        let input = r#"{
+            "rate_limits": {
+                "seven_day": {
+                    "used_percentage": 12.5,
+                    "resets_at": 1797879600
+                }
+            }
+        }"#;
+        let snap = parse_claude_statusline(input, now)
+            .unwrap()
+            .expect("expected snapshot");
+        assert_eq!(snap.windows.len(), 2);
+        assert_eq!(snap.windows[0].name, "5h");
+        assert_eq!(snap.windows[0].used_pct, 0.0);
+        assert_eq!(snap.windows[0].resets_at, None);
+        assert_eq!(snap.windows[1].name, "7d");
+        assert_eq!(snap.windows[1].used_pct, 12.5);
+        assert!(snap.windows[1].resets_at.is_some());
     }
 }
