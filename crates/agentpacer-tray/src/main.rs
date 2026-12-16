@@ -774,13 +774,12 @@ fn compute_overlay_solid_state(
     monitor_rect: Option<(i32, i32, u32, u32)>,
     fade_on_monitor: bool,
 ) -> bool {
-    if fade_on_monitor {
-        let (x, y, w, h) = monitor_rect.unwrap_or(window_rect);
-        !is_cursor_inside_rect(cursor_x, cursor_y, x, y, w, h)
+    let (x, y, w, h) = if fade_on_monitor {
+        monitor_rect.unwrap_or(window_rect)
     } else {
-        let (x, y, w, h) = window_rect;
-        is_cursor_inside_rect(cursor_x, cursor_y, x, y, w, h)
-    }
+        window_rect
+    };
+    !is_cursor_inside_rect(cursor_x, cursor_y, x, y, w, h)
 }
 
 /// Polls OS cursor coordinates only while click-through Overlay Mode is active so the overlay
@@ -1336,15 +1335,22 @@ mod tests {
         let win_rect = (-1800, 100, 360, 180);
         let side_monitor = Some((-1920, 0, 1920, 1080));
 
-        // Default ("Dim: Away"): solid only while hovered inside the overlay rectangle.
-        assert!(compute_overlay_solid_state(
+        // Default: solid normally, fades while cursor hovers inside the overlay rectangle.
+        assert!(!compute_overlay_solid_state(
             -1600.0,
             180.0,
             win_rect,
             side_monitor,
             false
         ));
-        assert!(!compute_overlay_solid_state(
+        assert!(compute_overlay_solid_state(
+            -200.0,
+            900.0,
+            win_rect,
+            side_monitor,
+            false
+        ));
+        assert!(compute_overlay_solid_state(
             500.0,
             500.0,
             win_rect,
@@ -1352,7 +1358,7 @@ mod tests {
             false
         ));
 
-        // Side-monitor ("Dim: Screen"): solid when cursor is on another monitor, faded when on this monitor.
+        // Side-monitor mode: solid when cursor is on another monitor, faded when on this monitor.
         assert!(compute_overlay_solid_state(
             500.0,
             500.0,
