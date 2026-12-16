@@ -458,6 +458,7 @@ mod tests {
                             source: TelemetrySource::CliJson,
                             observed_at: Utc::now(),
                             merge_mode: MergeMode::ReplaceWindows,
+                            reset_credits: None,
                             windows: vec![StoredWindow {
                                 name: "5h".to_string(),
                                 model_group: Some("gemini".to_string()),
@@ -474,6 +475,7 @@ mod tests {
                             source: TelemetrySource::Rpc,
                             observed_at: Utc::now(),
                             merge_mode: MergeMode::ReplaceWindows,
+                            reset_credits: None,
                             windows: vec![StoredWindow {
                                 name: "5h".to_string(),
                                 model_group: None,
@@ -490,6 +492,7 @@ mod tests {
                             source: TelemetrySource::CliPty,
                             observed_at: Utc::now(),
                             merge_mode: MergeMode::ReplaceWindows,
+                            reset_credits: None,
                             windows: vec![StoredWindow {
                                 name: "5h".to_string(),
                                 model_group: None,
@@ -836,6 +839,7 @@ mod tests {
                 source: TelemetrySource::Statusline,
                 observed_at: Utc::now(),
                 merge_mode: MergeMode::ReplaceWindows,
+                reset_credits: None,
                 windows: vec![StoredWindow {
                     name: "5h".to_string(),
                     model_group: None,

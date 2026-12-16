@@ -146,6 +146,7 @@ pub fn parse_agy_statusline(
         observed_at,
         windows,
         merge_mode: MergeMode::MergeBuckets,
+        reset_credits: None,
     }))
 }
 
@@ -215,6 +216,7 @@ pub fn parse_agy_usage_json(
         observed_at,
         windows,
         merge_mode: MergeMode::ReplaceWindows,
+        reset_credits: None,
     })
 }
 

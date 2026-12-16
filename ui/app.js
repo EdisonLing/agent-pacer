@@ -137,6 +137,63 @@
     return h === 0 ? `Resets in ${d}d` : `Resets in ${d}d ${h}h`;
   }
 
+  function formatExpiryDuration(seconds) {
+    const secs = Math.max(0, Math.floor(seconds));
+    if (secs < 60) return "< 1m";
+    if (secs < 3600) return `${Math.floor(secs / 60)}m`;
+    if (secs < 86400) {
+      const h = Math.floor(secs / 3600);
+      const m = Math.floor((secs % 3600) / 60);
+      return m === 0 ? `${h}h` : `${h}h ${m}m`;
+    }
+    const d = Math.floor(secs / 86400);
+    const h = Math.floor((secs % 86400) / 3600);
+    return h === 0 ? `${d}d` : `${d}d ${h}h`;
+  }
+
+  function resolveResetCreditsDisplay(p, nowMs = Date.now()) {
+    const rc = p.reset_credits;
+    if (!rc || !rc.available_count || rc.available_count <= 0) return null;
+
+    let count = rc.available_count;
+    let expiresAtMs = rc.soonest_expires_at ? Date.parse(rc.soonest_expires_at) : NaN;
+    let remainingSecs = Number.isFinite(expiresAtMs)
+      ? Math.floor((expiresAtMs - nowMs) / 1000)
+      : typeof rc.expires_in_seconds === "number" && Number.isFinite(rc.expires_in_seconds)
+        ? Math.floor(rc.expires_in_seconds)
+        : null;
+
+    if (Number.isFinite(expiresAtMs) && remainingSecs != null && remainingSecs <= 0) {
+      if (count <= 1) return null;
+      count -= 1;
+      expiresAtMs = NaN;
+      remainingSecs = null;
+    }
+
+    let tier = "ok";
+    if (remainingSecs != null) {
+      if (remainingSecs <= 48 * 3600) {
+        tier = "crit";
+      } else if (remainingSecs <= 7 * 86400) {
+        tier = "warn";
+      }
+    }
+
+    const noun = count === 1 ? "free reset" : "free resets";
+    let tooltip;
+    if (remainingSecs != null) {
+      const verb = count > 1 ? "Soonest expires" : "Expires";
+      const localDate = Number.isFinite(expiresAtMs)
+        ? ` (${new Date(expiresAtMs).toLocaleString()})`
+        : "";
+      tooltip = `${count} ${noun} available · ${verb} in ${formatExpiryDuration(remainingSecs)}${localDate}`;
+    } else {
+      tooltip = `${count} ${noun} available · No expiration date`;
+    }
+
+    return { count, tier, tooltip };
+  }
+
   function freshnessAgeText(p, nowMs = Date.now()) {
     if (
       p.freshness === "unavailable" &&
@@ -762,12 +819,38 @@
       title.textContent = PROVIDER_NAMES[p.provider] || p.provider;
       titleWrap.append(title);
 
+      const cardMeta = document.createElement("span");
+      cardMeta.className = "card-meta";
+
+      const resetCredit = resolveResetCreditsDisplay(p, nowMs);
+      if (resetCredit) {
+        const indicator = document.createElement("span");
+        indicator.className = `reset-credit-indicator ${resetCredit.tier}`;
+        indicator.title = resetCredit.tooltip;
+        indicator.setAttribute("aria-label", resetCredit.tooltip);
+
+        const dot = document.createElement("span");
+        dot.className = "reset-credit-dot";
+        dot.setAttribute("aria-hidden", "true");
+        indicator.append(dot);
+
+        if (resetCredit.count > 1) {
+          const countEl = document.createElement("span");
+          countEl.className = "reset-credit-count";
+          countEl.textContent = String(resetCredit.count);
+          indicator.append(countEl);
+        }
+
+        cardMeta.append(indicator);
+      }
+
       const age = document.createElement("span");
       age.className = "provider-age";
       age.textContent = freshnessAgeText(p, nowMs);
       age.title = freshnessTooltip(p);
+      cardMeta.append(age);
 
-      head.append(titleWrap, age);
+      head.append(titleWrap, cardMeta);
       card.append(head);
 
       if (!p.windows || p.windows.length === 0) {

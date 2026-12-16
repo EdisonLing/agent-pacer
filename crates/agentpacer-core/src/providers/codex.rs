@@ -14,7 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use crate::error::CoreError;
 use crate::providers::configure_hidden_tokio_command;
 use crate::schema::{ProviderId, TelemetrySource};
-use crate::store::{MergeMode, ProviderSnapshot, StoredWindow};
+use crate::store::{MergeMode, ProviderSnapshot, StoredResetCredits, StoredWindow};
 
 const TAIL_READ_BYTES: u64 = 256 * 1024;
 const MAX_ROLLOUT_FILES_TO_SCAN: usize = 10;
@@ -59,6 +59,21 @@ struct RpcFrame {
 struct CodexRpcResult {
     rate_limits: Option<CodexCamelRateLimits>,
     rate_limits_by_limit_id: Option<BTreeMap<String, CodexCamelRateLimits>>,
+    rate_limit_reset_credits: Option<CodexResetCreditsSummary>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexResetCreditsSummary {
+    available_count: Option<i64>,
+    credits: Option<Vec<CodexResetCredit>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexResetCredit {
+    status: Option<String>,
+    expires_at: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -121,6 +136,7 @@ pub fn parse_codex_rollout_jsonl(
             observed_at,
             windows,
             merge_mode: MergeMode::ReplaceWindows,
+            reset_credits: None,
         }));
     }
 
@@ -153,7 +169,8 @@ pub fn read_latest_codex_rollout(
 /// Parse NDJSON lines from `codex app-server --stdio`, skipping unsolicited notifications and
 /// extracting `account/rateLimits/read` response for `expected_id`.
 ///
-/// Sensitive/non-minimal fields (`accountId`, `credits`, `rateLimitResetCredits`) are ignored.
+/// Sensitive/non-minimal fields (`accountId`, `credits`, and `rateLimitResetCredits.{id, title,
+/// description}`) are ignored; only non-PII `available_count` and `soonest_expires_at` are kept.
 pub fn parse_codex_app_server_output(
     stdout: &str,
     expected_id: u64,
@@ -195,12 +212,16 @@ pub fn parse_codex_app_server_output(
             ));
         }
 
+        let reset_credits =
+            parse_codex_reset_credits(result.rate_limit_reset_credits.as_ref(), observed_at);
+
         return Ok(ProviderSnapshot {
             provider: ProviderId::Codex,
             source: TelemetrySource::Rpc,
             observed_at,
             windows,
             merge_mode: MergeMode::ReplaceWindows,
+            reset_credits: Some(reset_credits),
         });
     }
 
@@ -375,6 +396,68 @@ fn build_codex_app_server_command(bin: &Path) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(bin);
     cmd.args(["app-server", "--stdio"]);
     cmd
+}
+
+fn parse_codex_reset_credits(
+    summary: Option<&CodexResetCreditsSummary>,
+    observed_at: DateTime<Utc>,
+) -> StoredResetCredits {
+    let Some(summary) = summary else {
+        return StoredResetCredits {
+            available_count: 0,
+            soonest_expires_at: None,
+        };
+    };
+    let raw_i64 = summary.available_count.unwrap_or(0);
+    if raw_i64 <= 0 {
+        return StoredResetCredits {
+            available_count: 0,
+            soonest_expires_at: None,
+        };
+    }
+    let raw_count = u32::try_from(raw_i64).unwrap_or(u32::MAX);
+
+    let Some(rows) = summary.credits.as_ref() else {
+        return StoredResetCredits {
+            available_count: raw_count,
+            soonest_expires_at: None,
+        };
+    };
+
+    let mut active_count = 0usize;
+    let mut soonest_expires_at: Option<DateTime<Utc>> = None;
+    for row in rows {
+        let is_available = row
+            .status
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("available"));
+        if !is_available {
+            continue;
+        }
+        let exp = row.expires_at.and_then(|s| DateTime::from_timestamp(s, 0));
+        if exp.is_some_and(|dt| dt <= observed_at) {
+            continue;
+        }
+        active_count += 1;
+        if let Some(dt) = exp {
+            soonest_expires_at = Some(match soonest_expires_at {
+                Some(prev) => prev.min(dt),
+                None => dt,
+            });
+        }
+    }
+
+    if !rows.is_empty() && active_count == 0 && rows.len() >= raw_count as usize {
+        return StoredResetCredits {
+            available_count: 0,
+            soonest_expires_at: None,
+        };
+    }
+
+    StoredResetCredits {
+        available_count: raw_count,
+        soonest_expires_at,
+    }
 }
 
 fn build_windows_from_snake(limits: &CodexSnakeRateLimits) -> Vec<StoredWindow> {
@@ -575,6 +658,79 @@ mod tests {
         assert_eq!(snap.windows[0].used_pct, 32.0);
         assert_eq!(snap.windows[1].name, "7d");
         assert_eq!(snap.windows[1].used_pct, 19.0);
+        assert_eq!(
+            snap.reset_credits,
+            Some(StoredResetCredits {
+                available_count: 1,
+                soonest_expires_at: Some(Utc.with_ymd_and_hms(2026, 12, 17, 9, 33, 20).unwrap()),
+            })
+        );
+    }
+
+    #[test]
+    fn parses_codex_reset_credits_edge_cases() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 10, 22, 10, 0).unwrap();
+        let now_ts = now.timestamp();
+
+        // Picks soonest active available expiry, ignoring redeemed and already-expired entries.
+        let mixed = format!(
+            r#"{{"id":2,"result":{{"rateLimits":{{"primary":{{"usedPercent":10,"windowDurationMins":300,"resetsAt":{}}},"secondary":{{"usedPercent":5,"windowDurationMins":10080,"resetsAt":{}}}}},"rateLimitResetCredits":{{"availableCount":2,"credits":[{{"id":"c1","status":"redeemed","expiresAt":{}}},{{"id":"c2","status":"available","expiresAt":{}}},{{"id":"c3","status":"available","expiresAt":{}}},{{"id":"c4","status":"available","expiresAt":{}}}]}}}}}}"#,
+            now_ts + 3600,
+            now_ts + 86400,
+            now_ts + 60,
+            now_ts - 60,
+            now_ts + 7200,
+            now_ts + 3600,
+        );
+        let snap_mixed = parse_codex_app_server_output(&mixed, 2, now).unwrap();
+        assert_eq!(
+            snap_mixed.reset_credits,
+            Some(StoredResetCredits {
+                available_count: 2,
+                soonest_expires_at: DateTime::from_timestamp(now_ts + 3600, 0),
+            })
+        );
+
+        // `credits: null` preserves `availableCount` with unknown expiry.
+        let count_only = format!(
+            r#"{{"id":2,"result":{{"rateLimits":{{"primary":{{"usedPercent":10,"windowDurationMins":300,"resetsAt":{}}}}},"rateLimitResetCredits":{{"availableCount":2,"credits":null}}}}}}"#,
+            now_ts + 3600,
+        );
+        let snap_count_only = parse_codex_app_server_output(&count_only, 2, now).unwrap();
+        assert_eq!(
+            snap_count_only.reset_credits,
+            Some(StoredResetCredits {
+                available_count: 2,
+                soonest_expires_at: None,
+            })
+        );
+
+        // `availableCount: 0` and missing field both return authoritative 0 (clearing prior credits).
+        let zero_json = format!(
+            r#"{{"id":2,"result":{{"rateLimits":{{"primary":{{"usedPercent":10,"windowDurationMins":300,"resetsAt":{}}}}},"rateLimitResetCredits":{{"availableCount":0,"credits":[]}}}}}}"#,
+            now_ts + 3600,
+        );
+        let snap_zero = parse_codex_app_server_output(&zero_json, 2, now).unwrap();
+        assert_eq!(
+            snap_zero.reset_credits,
+            Some(StoredResetCredits {
+                available_count: 0,
+                soonest_expires_at: None,
+            })
+        );
+
+        let missing_json = format!(
+            r#"{{"id":2,"result":{{"rateLimits":{{"primary":{{"usedPercent":10,"windowDurationMins":300,"resetsAt":{}}}}}}}}}"#,
+            now_ts + 3600,
+        );
+        let snap_missing = parse_codex_app_server_output(&missing_json, 2, now).unwrap();
+        assert_eq!(
+            snap_missing.reset_credits,
+            Some(StoredResetCredits {
+                available_count: 0,
+                soonest_expires_at: None,
+            })
+        );
     }
 
     #[test]

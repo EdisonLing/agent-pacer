@@ -118,6 +118,30 @@ pub fn print_table(report: &UsageReport) {
     {
         println!("Suggested next: {priority} (highest weekly pace surplus with >5% left)");
     }
+
+    let free_resets: Vec<String> = report
+        .providers
+        .iter()
+        .filter_map(|p| {
+            let rc = p.reset_credits.as_ref()?;
+            if rc.available_count == 0 {
+                return None;
+            }
+            let detail = match rc.expires_in_human.as_deref() {
+                Some(human) => {
+                    format!(
+                        "{} ({}, expires in {})",
+                        p.provider, rc.available_count, human
+                    )
+                }
+                None => format!("{} ({}, no expiry)", p.provider, rc.available_count),
+            };
+            Some(detail)
+        })
+        .collect();
+    if !free_resets.is_empty() {
+        println!("Free resets available: {}", free_resets.join(", "));
+    }
 }
 
 fn print_provider_rows(p: &ProviderReport) {

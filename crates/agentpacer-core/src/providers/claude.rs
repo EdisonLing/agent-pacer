@@ -94,6 +94,7 @@ pub fn parse_claude_statusline(
         observed_at,
         windows,
         merge_mode: MergeMode::ReplaceWindows,
+        reset_credits: None,
     }))
 }
 
@@ -187,6 +188,7 @@ pub fn parse_claude_usage_pty(
         observed_at: now,
         windows,
         merge_mode: MergeMode::ReplaceWindows,
+        reset_credits: None,
     })
 }
 

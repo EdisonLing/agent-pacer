@@ -86,6 +86,15 @@ pub struct QuotaWindow {
     pub pacing: Option<WindowPacing>,
 }
 
+/// Normalized summary of available claimable free-reset credits for a provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetCreditsInfo {
+    pub available_count: u32,
+    pub soonest_expires_at: Option<DateTime<Utc>>,
+    pub expires_in_seconds: Option<i64>,
+    pub expires_in_human: Option<String>,
+}
+
 /// Normalized quota snapshot for a single provider.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderReport {
@@ -97,6 +106,8 @@ pub struct ProviderReport {
     pub stale_seconds: Option<i64>,
     pub windows: Vec<QuotaWindow>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_credits: Option<ResetCreditsInfo>,
 }
 
 /// Top-level normalized `v1` usage report returned by the CLI and HTTP API.

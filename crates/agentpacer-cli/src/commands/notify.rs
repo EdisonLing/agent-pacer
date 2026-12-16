@@ -106,6 +106,7 @@ mod tests {
                 source: TelemetrySource::Statusline,
                 observed_at,
                 merge_mode: MergeMode::ReplaceWindows,
+                reset_credits: None,
                 windows: vec![StoredWindow {
                     name: "5h".to_string(),
                     model_group: None,

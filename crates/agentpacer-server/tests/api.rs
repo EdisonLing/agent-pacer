@@ -26,6 +26,7 @@ impl ProviderRunner for MockRunner {
                 source: TelemetrySource::CliJson,
                 observed_at: Utc::now(),
                 merge_mode: MergeMode::ReplaceWindows,
+                reset_credits: None,
                 windows: vec![StoredWindow {
                     name: "5h".to_string(),
                     model_group: None,
@@ -334,6 +335,7 @@ async fn recommend_endpoint_and_enabled_providers_filter_work() {
             source: TelemetrySource::Statusline,
             observed_at: now,
             merge_mode: MergeMode::ReplaceWindows,
+            reset_credits: None,
             windows: vec![
                 StoredWindow {
                     name: "5h".to_string(),
@@ -358,6 +360,7 @@ async fn recommend_endpoint_and_enabled_providers_filter_work() {
             source: TelemetrySource::CliJson,
             observed_at: now,
             merge_mode: MergeMode::ReplaceWindows,
+            reset_credits: None,
             windows: vec![
                 StoredWindow {
                     name: "5h".to_string(),
@@ -432,6 +435,7 @@ async fn pacing_query_param_switches_linear_vs_smart_and_conserves_global_pool()
             source: TelemetrySource::CliJson,
             observed_at: now,
             merge_mode: MergeMode::ReplaceWindows,
+            reset_credits: None,
             windows: vec![
                 StoredWindow {
                     name: "5h".to_string(),
@@ -456,6 +460,7 @@ async fn pacing_query_param_switches_linear_vs_smart_and_conserves_global_pool()
             source: TelemetrySource::Statusline,
             observed_at: now,
             merge_mode: MergeMode::ReplaceWindows,
+            reset_credits: None,
             windows: vec![
                 StoredWindow {
                     name: "5h".to_string(),
@@ -480,6 +485,7 @@ async fn pacing_query_param_switches_linear_vs_smart_and_conserves_global_pool()
             source: TelemetrySource::SessionLog,
             observed_at: now,
             merge_mode: MergeMode::ReplaceWindows,
+            reset_credits: None,
             windows: vec![
                 StoredWindow {
                     name: "5h".to_string(),

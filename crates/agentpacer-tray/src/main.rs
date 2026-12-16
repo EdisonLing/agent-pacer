@@ -1194,6 +1194,7 @@ mod tests {
                         pacing: None,
                     }],
                     error: None,
+                    reset_credits: None,
                 },
                 ProviderReport {
                     provider: ProviderId::Codex,
@@ -1215,6 +1216,7 @@ mod tests {
                         pacing: None,
                     }],
                     error: None,
+                    reset_credits: None,
                 },
             ],
         };
@@ -1298,6 +1300,7 @@ mod tests {
                     pacing: None,
                 }],
                 error: None,
+                reset_credits: None,
             }],
         };
 

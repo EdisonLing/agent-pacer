@@ -717,6 +717,7 @@ mod tests {
                     false,
                 )],
                 error: None,
+                reset_credits: None,
             },
             // Codex: 1.75d left (expected 25%), 25% actual (0% on pace)
             ProviderReport {
@@ -735,6 +736,7 @@ mod tests {
                     false,
                 )],
                 error: None,
+                reset_credits: None,
             },
         ];
 
@@ -789,6 +791,7 @@ mod tests {
                         ),
                     ],
                     error: None,
+                    reset_credits: None,
                 },
                 // Codex: 2d left (~28.57% expected), 70% actual -> 2.45x ratio, BUT 5h is 8% (<25%) -> dampened score (~1.62)
                 ProviderReport {
@@ -817,6 +820,7 @@ mod tests {
                         ),
                     ],
                     error: None,
+                    reset_credits: None,
                 },
             ],
             pacing_mode: None,
@@ -870,6 +874,7 @@ mod tests {
                     ),
                 ],
                 error: None,
+                reset_credits: None,
             },
             // Claude: 4d left (~57.14% linear expected)
             ProviderReport {
@@ -888,6 +893,7 @@ mod tests {
                     false,
                 )],
                 error: None,
+                reset_credits: None,
             },
             // Codex: 6.5d left (~92.86% linear expected)
             ProviderReport {
@@ -906,6 +912,7 @@ mod tests {
                     false,
                 )],
                 error: None,
+                reset_credits: None,
             },
         ];
 
@@ -985,6 +992,7 @@ mod tests {
                     false,
                 )],
                 error: None,
+                reset_credits: None,
             },
             ProviderReport {
                 provider: ProviderId::Claude,
@@ -1002,6 +1010,7 @@ mod tests {
                     false,
                 )],
                 error: None,
+                reset_credits: None,
             },
             ProviderReport {
                 provider: ProviderId::Codex,
@@ -1019,6 +1028,7 @@ mod tests {
                     false,
                 )],
                 error: None,
+                reset_credits: None,
             },
         ];
 
@@ -1055,6 +1065,7 @@ mod tests {
                     false,
                 )],
                 error: None,
+                reset_credits: None,
             },
             ProviderReport {
                 provider: ProviderId::Codex,
@@ -1072,6 +1083,7 @@ mod tests {
                     false,
                 )],
                 error: None,
+                reset_credits: None,
             },
         ];
         let claude_lin = tied[0].windows[0]
@@ -1138,6 +1150,7 @@ mod tests {
                         false,
                     )],
                     error: None,
+                    reset_credits: None,
                 },
                 // Codex CLI: 5h & 7d both 100%, 7d resets later (6d 20h left)
                 ProviderReport {
@@ -1166,6 +1179,7 @@ mod tests {
                         ),
                     ],
                     error: None,
+                    reset_credits: None,
                 },
                 // Antigravity: 5h 100%, 7d behind pace (42% remaining, 4d 14h left)
                 ProviderReport {
@@ -1194,6 +1208,7 @@ mod tests {
                         ),
                     ],
                     error: None,
+                    reset_credits: None,
                 },
             ]
         };

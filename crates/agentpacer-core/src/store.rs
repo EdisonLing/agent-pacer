@@ -16,10 +16,10 @@ use crate::pacing::{
 };
 use crate::paths::{state_file_path, state_lock_path};
 use crate::schema::{
-    Freshness, ProviderId, ProviderReport, ProviderStatus, QuotaWindow, SCHEMA_VERSION,
-    TelemetrySource, UsageReport,
+    Freshness, ProviderId, ProviderReport, ProviderStatus, QuotaWindow, ResetCreditsInfo,
+    SCHEMA_VERSION, TelemetrySource, UsageReport,
 };
-use crate::time::compute_window_timing;
+use crate::time::{compute_window_timing, format_remaining_human};
 
 /// Canonical provider display order in normalized `UsageReport` payloads.
 pub const ALL_PROVIDERS: [ProviderId; 3] = [ProviderId::Claude, ProviderId::Codex, ProviderId::Agy];
@@ -34,6 +34,13 @@ pub struct StoredWindow {
     pub resets_at: Option<DateTime<Utc>>,
 }
 
+/// Minimal persisted free-reset credit summary in `state.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredResetCredits {
+    pub available_count: u32,
+    pub soonest_expires_at: Option<DateTime<Utc>>,
+}
+
 /// Minimal persisted provider entry in `state.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredProvider {
@@ -43,6 +50,8 @@ pub struct StoredProvider {
     pub observed_at: Option<DateTime<Utc>>,
     pub windows: Vec<StoredWindow>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_credits: Option<StoredResetCredits>,
 }
 
 /// Persisted root document in `state.json`.
@@ -78,6 +87,7 @@ pub struct ProviderSnapshot {
     pub observed_at: DateTime<Utc>,
     pub windows: Vec<StoredWindow>,
     pub merge_mode: MergeMode,
+    pub reset_credits: Option<StoredResetCredits>,
 }
 
 impl StoredState {
@@ -110,6 +120,12 @@ impl StoredState {
             _ => incoming.windows,
         };
 
+        let reset_credits = match incoming.reset_credits {
+            Some(rc) if rc.available_count > 0 => Some(rc),
+            Some(_) => None,
+            None => existing.and_then(|prev| prev.reset_credits.clone()),
+        };
+
         self.providers.insert(
             incoming.provider,
             StoredProvider {
@@ -119,6 +135,7 @@ impl StoredState {
                 observed_at: Some(incoming.observed_at),
                 windows,
                 error: None,
+                reset_credits,
             },
         );
     }
@@ -135,6 +152,7 @@ impl StoredState {
                 observed_at: None,
                 windows: Vec::new(),
                 error: None,
+                reset_credits: None,
             });
 
         entry.status = if !entry.windows.is_empty() && status == ProviderStatus::Error {
@@ -248,6 +266,7 @@ impl StoredState {
                 stale_seconds: None,
                 windows: Vec::new(),
                 error: None,
+                reset_credits: None,
             },
         }
     }
@@ -307,6 +326,48 @@ fn project_provider(stored: &StoredProvider, now: DateTime<Utc>) -> ProviderRepo
         stale_seconds,
         windows,
         error: stored.error.clone(),
+        reset_credits: project_reset_credits(stored.reset_credits.as_ref(), now),
+    }
+}
+
+fn project_reset_credits(
+    stored: Option<&StoredResetCredits>,
+    now: DateTime<Utc>,
+) -> Option<ResetCreditsInfo> {
+    let rc = stored?;
+    if rc.available_count == 0 {
+        return None;
+    }
+
+    match rc.soonest_expires_at {
+        Some(exp) => {
+            let delta = (exp - now).num_seconds();
+            if delta <= 0 {
+                if rc.available_count <= 1 {
+                    None
+                } else {
+                    Some(ResetCreditsInfo {
+                        available_count: rc.available_count - 1,
+                        soonest_expires_at: None,
+                        expires_in_seconds: None,
+                        expires_in_human: None,
+                    })
+                }
+            } else {
+                Some(ResetCreditsInfo {
+                    available_count: rc.available_count,
+                    soonest_expires_at: Some(exp),
+                    expires_in_seconds: Some(delta),
+                    expires_in_human: Some(format_remaining_human(delta, false)),
+                })
+            }
+        }
+        None => Some(ResetCreditsInfo {
+            available_count: rc.available_count,
+            soonest_expires_at: None,
+            expires_in_seconds: None,
+            expires_in_human: None,
+        }),
     }
 }
 
@@ -462,6 +523,7 @@ mod tests {
                 source: TelemetrySource::CliJson,
                 observed_at: t1,
                 merge_mode: MergeMode::ReplaceWindows,
+                reset_credits: None,
                 windows: vec![
                     StoredWindow {
                         name: "5h".to_string(),
@@ -488,6 +550,7 @@ mod tests {
                 source: TelemetrySource::Statusline,
                 observed_at: t2,
                 merge_mode: MergeMode::MergeBuckets,
+                reset_credits: None,
                 windows: vec![StoredWindow {
                     name: "5h".to_string(),
                     model_group: Some("gemini".to_string()),
@@ -516,6 +579,7 @@ mod tests {
             source: TelemetrySource::Statusline,
             observed_at: observed,
             merge_mode: MergeMode::ReplaceWindows,
+            reset_credits: None,
             windows: vec![StoredWindow {
                 name: "5h".to_string(),
                 model_group: None,
@@ -545,6 +609,7 @@ mod tests {
             source: TelemetrySource::Rpc,
             observed_at: t_new,
             merge_mode: MergeMode::ReplaceWindows,
+            reset_credits: None,
             windows: vec![StoredWindow {
                 name: "5h".to_string(),
                 model_group: None,
@@ -559,6 +624,7 @@ mod tests {
             source: TelemetrySource::SessionLog,
             observed_at: t_old,
             merge_mode: MergeMode::ReplaceWindows,
+            reset_credits: None,
             windows: vec![StoredWindow {
                 name: "5h".to_string(),
                 model_group: None,
@@ -629,6 +695,7 @@ mod tests {
                         ),
                     ],
                     error: None,
+                    reset_credits: None,
                 },
                 ProviderReport {
                     provider: ProviderId::Codex,
@@ -654,6 +721,7 @@ mod tests {
                         ),
                     ],
                     error: None,
+                    reset_credits: None,
                 },
                 ProviderReport {
                     provider: ProviderId::Agy,
@@ -686,6 +754,7 @@ mod tests {
                         ),
                     ],
                     error: None,
+                    reset_credits: None,
                 },
             ],
         };
@@ -730,6 +799,7 @@ mod tests {
                         ),
                     ],
                     error: None,
+                    reset_credits: None,
                 },
                 // 5.0% weekly -> disqualified even though weekly resets earliest.
                 ProviderReport {
@@ -756,6 +826,7 @@ mod tests {
                         ),
                     ],
                     error: None,
+                    reset_credits: None,
                 },
                 // Hourly reset passed -> optimistic 100% left, weekly has 12% left -> selected!
                 ProviderReport {
@@ -782,6 +853,7 @@ mod tests {
                         ),
                     ],
                     error: None,
+                    reset_credits: None,
                 },
             ],
         };
@@ -823,6 +895,7 @@ mod tests {
                         ),
                     ],
                     error: None,
+                    reset_credits: None,
                 },
                 ProviderReport {
                     provider: ProviderId::Codex,
@@ -836,6 +909,7 @@ mod tests {
                         make_test_window("7d", None, 100.0, None, false),
                     ],
                     error: None,
+                    reset_credits: None,
                 },
                 ProviderReport {
                     provider: ProviderId::Agy,
@@ -861,10 +935,148 @@ mod tests {
                         ),
                     ],
                     error: None,
+                    reset_credits: None,
                 },
             ],
         };
 
         assert_eq!(recommend_priority_provider(&report), None);
+    }
+
+    #[test]
+    fn reset_credits_merge_preserves_across_rollout_and_clears_on_zero_rpc() {
+        let mut state = StoredState::default();
+        let t1 = Utc.with_ymd_and_hms(2026, 12, 16, 10, 0, 0).unwrap();
+        let t2 = Utc.with_ymd_and_hms(2026, 12, 16, 10, 5, 0).unwrap();
+        let t3 = Utc.with_ymd_and_hms(2026, 12, 16, 10, 10, 0).unwrap();
+        let exp = Utc.with_ymd_and_hms(2026, 12, 19, 10, 0, 0).unwrap();
+
+        // Active RPC populates reset_credits.
+        state.merge_snapshot(ProviderSnapshot {
+            provider: ProviderId::Codex,
+            source: TelemetrySource::Rpc,
+            observed_at: t1,
+            merge_mode: MergeMode::ReplaceWindows,
+            reset_credits: Some(StoredResetCredits {
+                available_count: 1,
+                soonest_expires_at: Some(exp),
+            }),
+            windows: vec![StoredWindow {
+                name: "5h".to_string(),
+                model_group: None,
+                window_minutes: Some(300),
+                used_pct: 20.0,
+                resets_at: None,
+            }],
+        });
+
+        // Passive rollout log (`reset_credits: None`) preserves stored reset_credits.
+        state.merge_snapshot(ProviderSnapshot {
+            provider: ProviderId::Codex,
+            source: TelemetrySource::SessionLog,
+            observed_at: t2,
+            merge_mode: MergeMode::ReplaceWindows,
+            reset_credits: None,
+            windows: vec![StoredWindow {
+                name: "5h".to_string(),
+                model_group: None,
+                window_minutes: Some(300),
+                used_pct: 35.0,
+                resets_at: None,
+            }],
+        });
+        assert_eq!(
+            state.providers[&ProviderId::Codex].reset_credits,
+            Some(StoredResetCredits {
+                available_count: 1,
+                soonest_expires_at: Some(exp),
+            })
+        );
+
+        // Authoritative RPC with 0 clears reset_credits.
+        state.merge_snapshot(ProviderSnapshot {
+            provider: ProviderId::Codex,
+            source: TelemetrySource::Rpc,
+            observed_at: t3,
+            merge_mode: MergeMode::ReplaceWindows,
+            reset_credits: Some(StoredResetCredits {
+                available_count: 0,
+                soonest_expires_at: None,
+            }),
+            windows: vec![StoredWindow {
+                name: "5h".to_string(),
+                model_group: None,
+                window_minutes: Some(300),
+                used_pct: 0.0,
+                resets_at: None,
+            }],
+        });
+        assert_eq!(state.providers[&ProviderId::Codex].reset_credits, None);
+    }
+
+    #[test]
+    fn projects_reset_credits_with_expiry_and_backwards_compat() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 16, 12, 0, 0).unwrap();
+        let future = Utc.with_ymd_and_hms(2026, 12, 18, 18, 0, 0).unwrap();
+        let past = Utc.with_ymd_and_hms(2026, 12, 16, 11, 0, 0).unwrap();
+
+        let active = project_reset_credits(
+            Some(&StoredResetCredits {
+                available_count: 1,
+                soonest_expires_at: Some(future),
+            }),
+            now,
+        )
+        .unwrap();
+        assert_eq!(active.available_count, 1);
+        assert_eq!(active.expires_in_seconds, Some(2 * 86_400 + 6 * 3600));
+        assert_eq!(active.expires_in_human.as_deref(), Some("2d 6h"));
+
+        let no_exp = project_reset_credits(
+            Some(&StoredResetCredits {
+                available_count: 2,
+                soonest_expires_at: None,
+            }),
+            now,
+        )
+        .unwrap();
+        assert_eq!(no_exp.available_count, 2);
+        assert_eq!(no_exp.expires_in_human, None);
+
+        // Sole expired credit projects to None.
+        assert!(
+            project_reset_credits(
+                Some(&StoredResetCredits {
+                    available_count: 1,
+                    soonest_expires_at: Some(past),
+                }),
+                now,
+            )
+            .is_none()
+        );
+
+        // Multiple credits where soonest expired decrements count and clears unknown expiry.
+        let multi_expired = project_reset_credits(
+            Some(&StoredResetCredits {
+                available_count: 2,
+                soonest_expires_at: Some(past),
+            }),
+            now,
+        )
+        .unwrap();
+        assert_eq!(multi_expired.available_count, 1);
+        assert_eq!(multi_expired.soonest_expires_at, None);
+
+        // Legacy StoredProvider JSON without `reset_credits` deserializes cleanly.
+        let legacy_json = r#"{
+            "provider": "codex",
+            "status": "ok",
+            "source": "rpc",
+            "observed_at": "2026-12-16T12:00:00Z",
+            "windows": [],
+            "error": null
+        }"#;
+        let parsed: StoredProvider = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.reset_credits, None);
     }
 }
