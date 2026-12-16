@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use agentpacer_core::agy_ide::{ACTIVE_AGY_IDE_STRATEGY, AgyIdeTriggerKind};
-use agentpacer_core::paths::{agy_conversations_dir, codex_home_dir, codex_sessions_dir};
+use agentpacer_core::paths::{
+    agy_conversations_dir, claude_projects_dir, codex_home_dir, codex_sessions_dir,
+};
 use agentpacer_core::providers::codex::read_latest_codex_rollout;
 use agentpacer_core::refresh::RefreshMode;
 use agentpacer_core::schema::ProviderId;
@@ -20,9 +22,13 @@ const ACTIVITY_DEBOUNCE: Duration = Duration::from_secs(4);
 const ACTIVITY_COOLDOWN: Duration = Duration::from_secs(60);
 const ACTIVITY_MAX_WAIT: Duration = Duration::from_secs(60);
 const CODEX_ROLLOUT_DEDUP_SECS: i64 = 20;
+const CLAUDE_ACTIVITY_COOLDOWN: Duration = Duration::from_secs(90);
+const CLAUDE_ACTIVITY_MAX_WAIT: Duration = Duration::from_secs(90);
+const CLAUDE_RECENT_DEDUP_SECS: i64 = 60;
 
 /// Spawn background filesystem watchers for `state.json`, `~/.codex/sessions/`, `~/.codex/`
-/// desktop app SQLite WAL updates, and `~/.gemini/antigravity/conversations/`.
+/// desktop app SQLite WAL updates, `~/.claude/projects/` JSONL activity, and
+/// `~/.gemini/antigravity/conversations/`.
 ///
 /// Returns the watcher handle (must remain alive for watching to continue) and abortable tasks.
 pub fn spawn_watchers(store: StateStore, state: AppState) -> Option<WatcherGuard> {
@@ -33,6 +39,7 @@ pub fn spawn_watchers(store: StateStore, state: AppState) -> Option<WatcherGuard
     } else {
         None
     };
+    let claude_projects = claude_projects_dir().filter(|p| p.exists());
 
     spawn_watchers_with_options(
         store,
@@ -40,9 +47,12 @@ pub fn spawn_watchers(store: StateStore, state: AppState) -> Option<WatcherGuard
         codex_dir,
         codex_home,
         agy_dir,
+        claude_projects,
         ACTIVITY_DEBOUNCE,
         ACTIVITY_COOLDOWN,
         ACTIVITY_MAX_WAIT,
+        CLAUDE_ACTIVITY_COOLDOWN,
+        CLAUDE_ACTIVITY_MAX_WAIT,
     )
 }
 
@@ -53,13 +63,17 @@ pub(crate) fn spawn_watchers_with_options(
     codex_dir: Option<PathBuf>,
     codex_home: Option<PathBuf>,
     agy_dir: Option<PathBuf>,
+    claude_projects: Option<PathBuf>,
     activity_debounce: Duration,
     activity_cooldown: Duration,
     activity_max_wait: Duration,
+    claude_cooldown: Duration,
+    claude_max_wait: Duration,
 ) -> Option<WatcherGuard> {
     let (tx, mut rx) = mpsc::channel::<WatchKind>(32);
     let (agy_tx, agy_rx) = mpsc::channel::<()>(16);
     let (codex_app_tx, codex_app_rx) = mpsc::channel::<()>(16);
+    let (claude_tx, claude_rx) = mpsc::channel::<()>(16);
 
     let agy_watch_dir = agy_dir.clone();
     let agy_canonical_dir = agy_dir
@@ -68,6 +82,11 @@ pub(crate) fn spawn_watchers_with_options(
 
     let codex_watch_dir = codex_home.clone();
     let codex_canonical_dir = codex_home
+        .as_deref()
+        .and_then(|p| std::fs::canonicalize(p).ok());
+
+    let claude_watch_dir = claude_projects.clone();
+    let claude_canonical_dir = claude_projects
         .as_deref()
         .and_then(|p| std::fs::canonicalize(p).ok());
 
@@ -89,6 +108,9 @@ pub(crate) fn spawn_watchers_with_options(
             let touches_agy = agy_watch_dir.as_deref().is_some_and(|dir| {
                 is_agy_conversation_activity(&event, dir, agy_canonical_dir.as_deref())
             });
+            let touches_claude = claude_watch_dir.as_deref().is_some_and(|dir| {
+                is_claude_project_activity(&event, dir, claude_canonical_dir.as_deref())
+            });
 
             if touches_state {
                 let _ = state_tx.try_send(WatchKind::StateFile);
@@ -101,6 +123,9 @@ pub(crate) fn spawn_watchers_with_options(
             }
             if touches_agy {
                 let _ = agy_tx.try_send(());
+            }
+            if touches_claude {
+                let _ = claude_tx.try_send(());
             }
         }
     })
@@ -120,6 +145,10 @@ pub(crate) fn spawn_watchers_with_options(
 
     if let Some(ref dir) = agy_dir {
         let _ = watcher.watch(dir, RecursiveMode::NonRecursive);
+    }
+
+    if let Some(ref dir) = claude_projects {
+        let _ = watcher.watch(dir, RecursiveMode::Recursive);
     }
 
     let passive_state = state.clone();
@@ -180,7 +209,7 @@ pub(crate) fn spawn_watchers_with_options(
 
     let codex_app_task = spawn_debounced_refresh_task(
         codex_app_rx,
-        state,
+        state.clone(),
         ProviderId::Codex,
         activity_debounce,
         activity_cooldown,
@@ -188,11 +217,22 @@ pub(crate) fn spawn_watchers_with_options(
         Some(CODEX_ROLLOUT_DEDUP_SECS),
     );
 
+    let claude_task = spawn_debounced_refresh_task(
+        claude_rx,
+        state,
+        ProviderId::Claude,
+        activity_debounce,
+        claude_cooldown,
+        claude_max_wait,
+        Some(CLAUDE_RECENT_DEDUP_SECS),
+    );
+
     Some(WatcherGuard {
         _watcher: watcher,
         task,
         agy_task,
         codex_app_task,
+        claude_task,
     })
 }
 
@@ -331,6 +371,35 @@ fn is_codex_app_activity(event: &Event, codex_home: &Path, canonical_dir: Option
     })
 }
 
+fn is_claude_project_activity(
+    event: &Event,
+    claude_projects_dir: &Path,
+    canonical_dir: Option<&Path>,
+) -> bool {
+    if matches!(event.kind, EventKind::Access(_)) {
+        return false;
+    }
+
+    event.paths.iter().any(|p| {
+        let inside =
+            p.starts_with(claude_projects_dir) || canonical_dir.is_some_and(|c| p.starts_with(c));
+        if !inside {
+            return false;
+        }
+        let is_probe = p.components().any(|comp| {
+            comp.as_os_str()
+                .to_str()
+                .is_some_and(|seg| seg.eq_ignore_ascii_case("claude-probe"))
+        });
+        if is_probe {
+            return false;
+        }
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| name.ends_with(".jsonl"))
+    })
+}
+
 enum WatchKind {
     StateFile,
     CodexRollout,
@@ -342,6 +411,7 @@ pub struct WatcherGuard {
     task: tokio::task::JoinHandle<()>,
     agy_task: tokio::task::JoinHandle<()>,
     codex_app_task: tokio::task::JoinHandle<()>,
+    claude_task: tokio::task::JoinHandle<()>,
 }
 
 impl Drop for WatcherGuard {
@@ -349,6 +419,7 @@ impl Drop for WatcherGuard {
         self.task.abort();
         self.agy_task.abort();
         self.codex_app_task.abort();
+        self.claude_task.abort();
     }
 }
 
@@ -358,7 +429,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use agentpacer_core::config::AppConfig;
-    use agentpacer_core::error::CoreError;
     use agentpacer_core::refresh::{ProviderRunner, RunnerFuture};
     use agentpacer_core::schema::TelemetrySource;
     use agentpacer_core::store::{MergeMode, ProviderSnapshot, StoredWindow};
@@ -367,15 +437,18 @@ mod tests {
     use super::*;
     use crate::ServerConfig;
 
+    #[derive(Default)]
     struct CountingRunner {
         agy_calls: Arc<AtomicUsize>,
         codex_calls: Arc<AtomicUsize>,
+        claude_calls: Arc<AtomicUsize>,
     }
 
     impl ProviderRunner for CountingRunner {
         fn refresh(&self, provider: ProviderId) -> RunnerFuture {
             let agy_calls = Arc::clone(&self.agy_calls);
             let codex_calls = Arc::clone(&self.codex_calls);
+            let claude_calls = Arc::clone(&self.claude_calls);
             Box::pin(async move {
                 match provider {
                     ProviderId::Agy => {
@@ -410,9 +483,22 @@ mod tests {
                             }],
                         })
                     }
-                    other => Err(CoreError::ProviderUnavailable(format!(
-                        "{other:?} not enabled in watcher test"
-                    ))),
+                    ProviderId::Claude => {
+                        claude_calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(ProviderSnapshot {
+                            provider: ProviderId::Claude,
+                            source: TelemetrySource::CliPty,
+                            observed_at: Utc::now(),
+                            merge_mode: MergeMode::ReplaceWindows,
+                            windows: vec![StoredWindow {
+                                name: "5h".to_string(),
+                                model_group: None,
+                                window_minutes: Some(300),
+                                used_pct: 22.0,
+                                resets_at: None,
+                            }],
+                        })
+                    }
                 }
             })
         }
@@ -427,10 +513,9 @@ mod tests {
         std::fs::create_dir_all(&agy_dir).unwrap();
 
         let agy_calls = Arc::new(AtomicUsize::new(0));
-        let codex_calls = Arc::new(AtomicUsize::new(0));
         let runner: Arc<dyn ProviderRunner> = Arc::new(CountingRunner {
             agy_calls: Arc::clone(&agy_calls),
-            codex_calls,
+            ..CountingRunner::default()
         });
 
         let store = StateStore::new(data_dir);
@@ -449,7 +534,10 @@ mod tests {
             None,
             None,
             Some(agy_dir.clone()),
+            None,
             Duration::from_millis(80),
+            Duration::from_millis(500),
+            Duration::from_millis(300),
             Duration::from_millis(500),
             Duration::from_millis(300),
         )
@@ -494,10 +582,9 @@ mod tests {
         app_cfg.save_to(&cfg_path).unwrap();
 
         let agy_calls = Arc::new(AtomicUsize::new(0));
-        let codex_calls = Arc::new(AtomicUsize::new(0));
         let runner: Arc<dyn ProviderRunner> = Arc::new(CountingRunner {
             agy_calls: Arc::clone(&agy_calls),
-            codex_calls,
+            ..CountingRunner::default()
         });
 
         let store = StateStore::new(data_dir.clone());
@@ -516,7 +603,10 @@ mod tests {
             None,
             None,
             Some(agy_dir.clone()),
+            None,
             Duration::from_millis(60),
+            Duration::from_millis(200),
+            Duration::from_millis(200),
             Duration::from_millis(200),
             Duration::from_millis(200),
         )
@@ -552,7 +642,10 @@ mod tests {
             None,
             None,
             Some(agy_dir.clone()),
+            None,
             Duration::from_millis(60),
+            Duration::from_millis(200),
+            Duration::from_millis(200),
             Duration::from_millis(200),
             Duration::from_millis(200),
         )
@@ -575,11 +668,10 @@ mod tests {
         let app_cfg = AppConfig::default();
         app_cfg.save_to(&cfg_path).unwrap();
 
-        let agy_calls = Arc::new(AtomicUsize::new(0));
         let codex_calls = Arc::new(AtomicUsize::new(0));
         let runner: Arc<dyn ProviderRunner> = Arc::new(CountingRunner {
-            agy_calls,
             codex_calls: Arc::clone(&codex_calls),
+            ..CountingRunner::default()
         });
 
         let store = StateStore::new(data_dir.clone());
@@ -598,7 +690,10 @@ mod tests {
             None,
             Some(codex_home.clone()),
             None,
+            None,
             Duration::from_millis(80),
+            Duration::from_millis(500),
+            Duration::from_millis(300),
             Duration::from_millis(500),
             Duration::from_millis(300),
         )
@@ -651,7 +746,10 @@ mod tests {
             None,
             Some(codex_home.clone()),
             None,
+            None,
             Duration::from_millis(60),
+            Duration::from_millis(200),
+            Duration::from_millis(200),
             Duration::from_millis(200),
             Duration::from_millis(200),
         )
@@ -660,5 +758,133 @@ mod tests {
         std::fs::write(codex_home.join("state_5.sqlite-wal"), b"turn-2").unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(codex_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn claude_project_jsonl_writes_coalesce_skip_probe_dir_and_dedup_recent_statusline() {
+        let dir = tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let cfg_path = dir.path().join("config.toml");
+        let projects_dir = dir.path().join("projects");
+        let workspace_dir = projects_dir.join("sample-workspace");
+        let probe_dir = projects_dir.join("claude-probe");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&workspace_dir).unwrap();
+        std::fs::create_dir_all(&probe_dir).unwrap();
+
+        let app_cfg = AppConfig::default();
+        app_cfg.save_to(&cfg_path).unwrap();
+
+        let claude_calls = Arc::new(AtomicUsize::new(0));
+        let runner: Arc<dyn ProviderRunner> = Arc::new(CountingRunner {
+            claude_calls: Arc::clone(&claude_calls),
+            ..CountingRunner::default()
+        });
+
+        let store = StateStore::new(data_dir.clone());
+        let srv_cfg = ServerConfig {
+            cooldown_seconds: 0,
+            hard_floor_seconds: 0,
+            config_path: Some(cfg_path.clone()),
+            ..ServerConfig::default()
+        };
+        let state = AppState::new(store.clone(), srv_cfg, Some(Arc::clone(&runner)));
+        let mut rx = state.events_tx.subscribe();
+
+        let _guard1 = spawn_watchers_with_options(
+            store.clone(),
+            state,
+            None,
+            None,
+            None,
+            Some(projects_dir.clone()),
+            Duration::from_millis(80),
+            Duration::from_millis(500),
+            Duration::from_millis(300),
+            Duration::from_millis(50),
+            Duration::from_millis(300),
+        )
+        .unwrap();
+
+        // Ignored `claude-probe` and non-`.jsonl` files must not trigger refreshes.
+        std::fs::write(probe_dir.join("probe.jsonl"), b"probe").unwrap();
+        std::fs::write(workspace_dir.join("sessions-index.json"), b"{}").unwrap();
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        assert_eq!(claude_calls.load(Ordering::SeqCst), 0);
+
+        // Bursty `.jsonl` writes in a real project dir coalesce into one refresh + SSE broadcast.
+        std::fs::write(workspace_dir.join("session.jsonl"), b"msg-1\n").unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        std::fs::write(workspace_dir.join("session.jsonl"), b"msg-1\nmsg-2\n").unwrap();
+
+        let report = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("expected SSE broadcast from claude project watcher")
+            .unwrap();
+        assert_eq!(claude_calls.load(Ordering::SeqCst), 1);
+        assert!(
+            report
+                .providers
+                .iter()
+                .any(|p| p.provider == ProviderId::Claude)
+        );
+
+        // Fresh statusLine observation (within 60s dedup window) suppresses ConPTY probe.
+        store
+            .merge_snapshot(ProviderSnapshot {
+                provider: ProviderId::Claude,
+                source: TelemetrySource::Statusline,
+                observed_at: Utc::now(),
+                merge_mode: MergeMode::ReplaceWindows,
+                windows: vec![StoredWindow {
+                    name: "5h".to_string(),
+                    model_group: None,
+                    window_minutes: Some(300),
+                    used_pct: 10.0,
+                    resets_at: None,
+                }],
+            })
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        std::fs::write(workspace_dir.join("session.jsonl"), b"msg-1\nmsg-2\ncli\n").unwrap();
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        assert_eq!(claude_calls.load(Ordering::SeqCst), 1);
+        drop(_guard1);
+
+        // Disabling Claude vendor suppresses refreshes even on stale state.
+        let app_cfg2 = AppConfig {
+            enabled_providers: vec![ProviderId::Codex, ProviderId::Agy],
+            ..AppConfig::default()
+        };
+        app_cfg2.save_to(&cfg_path).unwrap();
+
+        let store2 = StateStore::new(data_dir);
+        let srv_cfg2 = ServerConfig {
+            cooldown_seconds: 0,
+            hard_floor_seconds: 0,
+            enabled_providers: vec![ProviderId::Codex, ProviderId::Agy],
+            config_path: Some(cfg_path),
+            ..ServerConfig::default()
+        };
+        let state2 = AppState::new(store2.clone(), srv_cfg2, Some(runner));
+
+        let _guard2 = spawn_watchers_with_options(
+            store2,
+            state2,
+            None,
+            None,
+            None,
+            Some(projects_dir),
+            Duration::from_millis(60),
+            Duration::from_millis(200),
+            Duration::from_millis(200),
+            Duration::from_millis(50),
+            Duration::from_millis(200),
+        )
+        .unwrap();
+
+        std::fs::write(workspace_dir.join("session2.jsonl"), b"msg-3\n").unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(claude_calls.load(Ordering::SeqCst), 1);
     }
 }

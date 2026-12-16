@@ -45,9 +45,11 @@ Developers using multiple subscription-based AI coding agents hit rolling sessio
   Passive Sources & Activity Triggers (Instant / Zero-Flash)
   ├── claude statusLine hook                ──▶ `agentpacer ingest claude` ──┐
   ├── agy statusLine hook                   ──▶ `agentpacer ingest agy`    ──┼──▶ [Atomic State Store]
-  ├── ~/.codex/sessions/ & ~/.codex/*.sqlite-wal ──▶ rollout scan + desktop app WAL watcher ──▶ `codex app-server`
-  ├── ~/.gemini/antigravity/conversations/       ──▶ mtime watcher (zero-flash) ──▶ `agy usage --json`
-  └── Claude IDE `Stop` hook                     ──▶ `agentpacer notify claude` ──▶ `POST /v1/refresh?async=true`
+  ├── ~/.codex/sessions/             ──▶ file watcher / tail scan   ──┘      (state.json)
+  ├── ~/.claude/projects/**/*.jsonl  ──▶ mtime watcher (4s/90s)     ──▶ ConPTY `/usage` (60s dedup)
+  ├── ~/.codex/*.sqlite-wal          ──▶ desktop app WAL watcher (4s/60s) ──▶ `codex app-server`
+  ├── ~/.gemini/antigravity/conversations/ ──▶ mtime watcher (zero-flash) ──▶ `agy usage --json`
+  └── Claude IDE `Stop` hook         ──▶ `agentpacer notify claude` ──▶ `POST /v1/refresh?async=true`
                                                                            ▲
   Zero-Token Active Refresh (Window Open / Manual / On-Demand API)         │
   ├── Claude Code (`claude` `/usage` via ConPTY) ──────────────────────────┤
@@ -75,7 +77,7 @@ Each provider implements a unified adapter supporting passive telemetry and boun
 
 | Provider | Passive Source | Zero-Token Active Refresh | Notes |
 | :--- | :--- | :--- | :--- |
-| **Claude Code (`claude`)** | `statusLine` hook (`ingest claude`) + optional IDE `Stop` hook (`notify claude`) | Hidden ConPTY `/usage` probe | Non-destructive passthrough preserves user `statusLine`; IDE `Stop` skips if updated within 60s; resolves fallback Windows install paths, sets `DISABLE_AUTOUPDATER=1`, and wraps `.cmd`/`.bat` shims via `cmd /C`. |
+| **Claude Code (`claude`)** | `statusLine` hook (`ingest claude`) + zero-flash `~/.claude/projects/**/*.jsonl` mtime watcher + optional IDE `Stop` hook (`notify claude`) | Hidden ConPTY `/usage` probe | Non-destructive passthrough preserves user `statusLine`; mid-task watcher uses `90s` cooldown / `60s` dedup without reading transcripts; resolves fallback Windows install paths, sets `DISABLE_AUTOUPDATER=1`, and wraps `.cmd`/`.bat` shims via `cmd /C`. |
 | **Codex CLI (`codex`)** | Newest `rollout-*.jsonl` tail scan + `~/.codex/` desktop app SQLite WAL activity watcher | `codex app-server --stdio` JSON-RPC (`account/rateLimits/read`) | Resolves native `codex.exe` directly on Windows (`CREATE_NO_WINDOW`) to prevent console flashes; refreshes Codex desktop/ChatGPT app turns without reading SQLite DB contents; strips account/credit fields. |
 | **Antigravity (`agy`)** | `statusLine` hook (`ingest agy`, `stack_with_default: true`) + zero-flash `~/.gemini/antigravity/conversations/` activity watcher | `agy usage --json` (`CREATE_NO_WINDOW`) | Pluggable IDE trigger (`ConversationsWatcher` active by default to avoid Windows `hooks.json` `cmd.exe` flash; `HooksJsonStop` retained cleanly for future toggle); sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` + temp working directory to suppress background updater/git console flashes; wraps `.cmd`/`.bat` shims via `cmd /C` on Windows; normalizes model pools (`"gemini"`, `"claude_gpt"`). |
 

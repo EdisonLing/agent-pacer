@@ -134,6 +134,10 @@ pub fn claude_settings_path() -> Option<PathBuf> {
     home_dir().map(|h| h.join(".claude").join("settings.json"))
 }
 
+pub fn claude_projects_dir() -> Option<PathBuf> {
+    home_dir().map(|h| h.join(".claude").join("projects"))
+}
+
 pub fn agy_settings_path() -> Option<PathBuf> {
     home_dir().map(|h| {
         h.join(".gemini")
