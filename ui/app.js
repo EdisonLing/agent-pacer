@@ -105,7 +105,7 @@
     if (seconds < 300) return "<5m";
     if (seconds < 900) return "<15m";
     if (seconds < 3600) return "<1h";
-    if (seconds < 43200) return "<12h";
+    if (seconds < 43200) return `<${Math.floor(seconds / 3600) + 1}h`;
     return ">12h";
   }
 
