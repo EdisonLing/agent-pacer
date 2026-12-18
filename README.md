@@ -189,6 +189,7 @@ curl -s -X POST "http://127.0.0.1:47821/v1/refresh?force=true" \
 ## Documentation & Security
 
 - Technical specification: [docs/SPEC.md](docs/SPEC.md)
+- Changelog: [CHANGELOG.md](CHANGELOG.md)
 - Security & privacy policy: [SECURITY.md](SECURITY.md)
 
 ## Copyright & Licensing

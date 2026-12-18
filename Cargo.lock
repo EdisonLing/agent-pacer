@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agentpacer-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "agentpacer-core",
  "agentpacer-server",
@@ -25,7 +25,7 @@ dependencies = [
 
 [[package]]
 name = "agentpacer-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -41,7 +41,7 @@ dependencies = [
 
 [[package]]
 name = "agentpacer-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "agentpacer-core",
  "axum",
@@ -56,7 +56,7 @@ dependencies = [
 
 [[package]]
 name = "agentpacer-tray"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "agentpacer-core",
  "agentpacer-server",
