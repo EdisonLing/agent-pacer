@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use agentpacer_core::agy_ide::active_agy_ide_backend;
-use agentpacer_core::config::{AppConfig, WindowStateConfig};
+use agentpacer_core::config::{AppConfig, OverlayFadeMode, WindowStateConfig};
 use agentpacer_core::pacing::PacingMode;
 use agentpacer_core::paths::{app_config_dir, app_data_dir, config_file_path};
 use agentpacer_core::schema::{ProviderId, ProviderStatus, QuotaWindow, UsageReport};
@@ -40,7 +40,7 @@ struct OverlayState {
 
 #[derive(Default)]
 struct OverlayFadeModeState {
-    enabled: AtomicBool,
+    mode: Mutex<OverlayFadeMode>,
 }
 
 const RESET_AUTO_REFRESH_GRACE_SECS: i64 = 15;
@@ -115,13 +115,20 @@ fn set_auto_refresh_on_reset(app: tauri::AppHandle, enabled: bool) {
 }
 
 #[tauri::command]
-fn get_overlay_fade_on_monitor(state: tauri::State<'_, OverlayFadeModeState>) -> bool {
-    state.enabled.load(Ordering::SeqCst)
+fn get_overlay_fade_mode(state: tauri::State<'_, OverlayFadeModeState>) -> OverlayFadeMode {
+    state
+        .mode
+        .lock()
+        .map(|g| *g)
+        .unwrap_or(OverlayFadeMode::Auto)
 }
 
 #[tauri::command]
-fn set_overlay_fade_on_monitor(app: tauri::AppHandle, enabled: bool) {
-    apply_overlay_fade_on_monitor(&app, enabled);
+fn set_overlay_fade_mode(app: tauri::AppHandle, mode: String) -> Result<OverlayFadeMode, String> {
+    let parsed = OverlayFadeMode::from_str_id(&mode)
+        .ok_or_else(|| format!("unknown overlay fade mode: {mode}"))?;
+    apply_overlay_fade_mode(&app, parsed)?;
+    Ok(parsed)
 }
 
 #[tauri::command]
@@ -268,13 +275,13 @@ fn main() {
     }
 
     let initial_auto_refresh = cfg.auto_refresh_on_reset;
-    let initial_overlay_fade_monitor = cfg.overlay_fade_on_monitor;
+    let initial_overlay_fade_mode = cfg.overlay_fade_mode;
 
     tauri::Builder::default()
         .manage(TrayPort(port))
         .manage(OverlayState::default())
         .manage(OverlayFadeModeState {
-            enabled: AtomicBool::new(initial_overlay_fade_monitor),
+            mode: Mutex::new(initial_overlay_fade_mode),
         })
         .manage(RingModeState::default())
         .manage(AgyThirdPartyState::default())
@@ -296,8 +303,8 @@ fn main() {
             server_base_url,
             get_overlay_mode,
             set_overlay_mode,
-            get_overlay_fade_on_monitor,
-            set_overlay_fade_on_monitor,
+            get_overlay_fade_mode,
+            set_overlay_fade_mode,
             set_ring_mode,
             set_show_agy_third_party,
             get_auto_refresh_on_reset,
@@ -754,17 +761,26 @@ fn is_cursor_inside_rect(
     cursor_x >= left && cursor_x <= right && cursor_y >= top && cursor_y <= bottom
 }
 
-fn apply_overlay_fade_on_monitor(app: &tauri::AppHandle, enabled: bool) {
-    let state = app.state::<OverlayFadeModeState>();
-    state.enabled.store(enabled, Ordering::SeqCst);
-
+fn apply_overlay_fade_mode(app: &tauri::AppHandle, mode: OverlayFadeMode) -> Result<(), String> {
     let cfg_path = config_file_path(&app_config_dir());
-    if let Ok(mut cfg) = AppConfig::load_from(&cfg_path) {
-        cfg.overlay_fade_on_monitor = enabled;
-        let _ = cfg.save_to(&cfg_path);
+    let mut cfg = AppConfig::load_from(&cfg_path).map_err(|e| e.to_string())?;
+    cfg.overlay_fade_mode = mode;
+    cfg.save_to(&cfg_path).map_err(|e| e.to_string())?;
+
+    if let Ok(mut guard) = app.state::<OverlayFadeModeState>().mode.lock() {
+        *guard = mode;
     }
 
-    let _ = app.emit("overlay-fade-mode-changed", enabled);
+    let _ = app.emit("overlay-fade-mode-changed", mode);
+    Ok(())
+}
+
+fn resolve_fade_on_monitor(mode: OverlayFadeMode, monitor_count: usize) -> bool {
+    match mode {
+        OverlayFadeMode::Auto => monitor_count > 1,
+        OverlayFadeMode::Monitor => true,
+        OverlayFadeMode::Hover => false,
+    }
 }
 
 fn compute_overlay_solid_state(
@@ -772,9 +788,10 @@ fn compute_overlay_solid_state(
     cursor_y: f64,
     window_rect: (i32, i32, u32, u32),
     monitor_rect: Option<(i32, i32, u32, u32)>,
-    fade_on_monitor: bool,
+    fade_mode: OverlayFadeMode,
+    monitor_count: usize,
 ) -> bool {
-    let (x, y, w, h) = if fade_on_monitor {
+    let (x, y, w, h) = if resolve_fade_on_monitor(fade_mode, monitor_count) {
         monitor_rect.unwrap_or(window_rect)
     } else {
         window_rect
@@ -783,10 +800,12 @@ fn compute_overlay_solid_state(
 }
 
 /// Polls OS cursor coordinates only while click-through Overlay Mode is active so the overlay
-/// adjusts opacity cleanly based on hover or side-monitor focus without capturing mouse input.
+/// adjusts opacity cleanly based on Auto/Monitor/Hover fade mode without capturing mouse input.
 fn spawn_overlay_hover_watcher(app: tauri::AppHandle, generation: u64) {
     std::thread::spawn(move || {
         let mut last_solid: Option<bool> = None;
+        let mut cached_monitor_count: usize = 1;
+        let mut monitor_tick: u8 = 0;
         loop {
             let state = app.state::<OverlayState>();
             if !state.enabled.load(Ordering::SeqCst)
@@ -802,11 +821,25 @@ fn spawn_overlay_hover_watcher(app: tauri::AppHandle, generation: u64) {
                     win.outer_size(),
                 )
             {
-                let fade_on_monitor = app
+                let fade_mode = app
                     .state::<OverlayFadeModeState>()
-                    .enabled
-                    .load(Ordering::SeqCst);
-                let monitor_rect = if fade_on_monitor {
+                    .mode
+                    .lock()
+                    .map(|g| *g)
+                    .unwrap_or(OverlayFadeMode::Auto);
+                if fade_mode == OverlayFadeMode::Auto {
+                    if monitor_tick == 0 {
+                        cached_monitor_count = win
+                            .available_monitors()
+                            .map(|list| list.len().max(1))
+                            .unwrap_or(1);
+                    }
+                    monitor_tick = (monitor_tick + 1) % 10;
+                } else {
+                    monitor_tick = 0;
+                }
+                let use_monitor = resolve_fade_on_monitor(fade_mode, cached_monitor_count);
+                let monitor_rect = if use_monitor {
                     win.current_monitor().ok().flatten().map(|m| {
                         let m_pos = m.position();
                         let m_size = m.size();
@@ -820,7 +853,8 @@ fn spawn_overlay_hover_watcher(app: tauri::AppHandle, generation: u64) {
                     cursor.y,
                     (pos.x, pos.y, size.width, size.height),
                     monitor_rect,
-                    fade_on_monitor,
+                    fade_mode,
+                    cached_monitor_count,
                 );
                 if Some(solid) != last_solid {
                     last_solid = Some(solid);
@@ -1143,7 +1177,7 @@ mod tests {
     use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 
     use super::{
-        MonitorRect, build_tray_tooltip, collect_reset_auto_refresh_providers,
+        MonitorRect, OverlayFadeMode, build_tray_tooltip, collect_reset_auto_refresh_providers,
         compute_dynamic_min_size, compute_overlay_solid_state, compute_relative_monitor_coords,
         is_cursor_inside_rect, resolve_restored_window_rect,
     };
@@ -1334,55 +1368,65 @@ mod tests {
     }
 
     #[test]
-    fn overlay_solid_state_handles_hover_mode_and_side_monitor_mode() {
+    fn overlay_solid_state_handles_auto_monitor_and_hover_modes() {
         let win_rect = (-1800, 100, 360, 180);
         let side_monitor = Some((-1920, 0, 1920, 1080));
 
-        // Default: solid normally, fades while cursor hovers inside the overlay rectangle.
-        assert!(!compute_overlay_solid_state(
-            -1600.0,
-            180.0,
-            win_rect,
-            side_monitor,
-            false
-        ));
-        assert!(compute_overlay_solid_state(
-            -200.0,
-            900.0,
-            win_rect,
-            side_monitor,
-            false
-        ));
-        assert!(compute_overlay_solid_state(
-            500.0,
-            500.0,
-            win_rect,
-            side_monitor,
-            false
-        ));
+        // Hover mode (and Auto on 1 display): solid normally, fades while cursor hovers inside overlay.
+        for (mode, count) in [(OverlayFadeMode::Hover, 2), (OverlayFadeMode::Auto, 1)] {
+            assert!(!compute_overlay_solid_state(
+                -1600.0,
+                180.0,
+                win_rect,
+                side_monitor,
+                mode,
+                count,
+            ));
+            assert!(compute_overlay_solid_state(
+                -200.0,
+                900.0,
+                win_rect,
+                side_monitor,
+                mode,
+                count,
+            ));
+            assert!(compute_overlay_solid_state(
+                500.0,
+                500.0,
+                win_rect,
+                side_monitor,
+                mode,
+                count,
+            ));
+        }
 
-        // Side-monitor mode: solid when cursor is on another monitor, faded when on this monitor.
-        assert!(compute_overlay_solid_state(
-            500.0,
-            500.0,
-            win_rect,
-            side_monitor,
-            true
-        ));
-        assert!(!compute_overlay_solid_state(
-            -1600.0,
-            180.0,
-            win_rect,
-            side_monitor,
-            true
-        ));
-        assert!(!compute_overlay_solid_state(
-            -200.0,
-            900.0,
-            win_rect,
-            side_monitor,
-            true
-        ));
+        // Monitor mode (and Auto on 2+ displays): solid on other monitors, fades on this monitor.
+        for (mode, count) in [(OverlayFadeMode::Monitor, 1), (OverlayFadeMode::Auto, 2)] {
+            assert!(compute_overlay_solid_state(
+                500.0,
+                500.0,
+                win_rect,
+                side_monitor,
+                mode,
+                count,
+            ));
+            assert!(!compute_overlay_solid_state(
+                -1600.0,
+                180.0,
+                win_rect,
+                side_monitor,
+                mode,
+                count,
+            ));
+            assert!(!compute_overlay_solid_state(
+                -200.0,
+                900.0,
+                win_rect,
+                side_monitor,
+                mode,
+                count,
+            ));
+        }
     }
 
     #[test]

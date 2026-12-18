@@ -268,12 +268,14 @@
 
           <div class="setting-row">
             <div class="setting-info">
-              <span class="setting-title">Fade Overlay on Monitor</span>
-              <span class="setting-desc">Off: fades on overlay hover &middot; On: fades when cursor enters monitor</span>
+              <span class="setting-title">Overlay Fade</span>
+              <span class="setting-desc">Auto: monitor fade on 2+ displays, hover on 1</span>
             </div>
-            <button id="setting-fade-monitor" class="switch-btn off" type="button" aria-pressed="false">
-              Off
-            </button>
+            <div class="segmented-control" id="setting-fade-mode" role="group" aria-label="Overlay Fade Mode">
+              <button class="seg-btn active" type="button" data-fade-mode="auto" aria-pressed="true">Auto</button>
+              <button class="seg-btn" type="button" data-fade-mode="monitor" aria-pressed="false">Monitor</button>
+              <button class="seg-btn" type="button" data-fade-mode="hover" aria-pressed="false">Hover</button>
+            </div>
           </div>
 
           <div class="setting-row">

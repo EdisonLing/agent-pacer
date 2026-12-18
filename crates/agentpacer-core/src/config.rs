@@ -43,6 +43,44 @@ fn default_true() -> bool {
     true
 }
 
+/// Controls how click-through Overlay Mode decides when to fade out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlayFadeMode {
+    /// Monitor fade when 2+ displays are connected; hover fade on a single display.
+    #[default]
+    Auto,
+    /// Always fade when the cursor enters the overlay's monitor.
+    Monitor,
+    /// Always fade only when the cursor hovers directly over the overlay window.
+    Hover,
+}
+
+impl OverlayFadeMode {
+    pub fn from_str_id(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "monitor" => Some(Self::Monitor),
+            "hover" => Some(Self::Hover),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Monitor => "monitor",
+            Self::Hover => "hover",
+        }
+    }
+}
+
+impl std::fmt::Display for OverlayFadeMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Persisted desktop window geometry, monitor-relative ratios, and visibility/overlay mode (`[window]`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -71,7 +109,10 @@ pub struct AppConfig {
     pub threshold_alert_pct: f64,
     pub reset_alerts_enabled: bool,
     pub auto_refresh_on_reset: bool,
-    pub overlay_fade_on_monitor: bool,
+    #[serde(default)]
+    pub overlay_fade_mode: OverlayFadeMode,
+    #[serde(default, skip_serializing)]
+    pub overlay_fade_on_monitor: Option<bool>,
     #[serde(default = "default_true")]
     pub agy_ide_watcher_enabled: bool,
     #[serde(default = "default_enabled_providers")]
@@ -97,7 +138,8 @@ impl Default for AppConfig {
             threshold_alert_pct: 85.0,
             reset_alerts_enabled: true,
             auto_refresh_on_reset: true,
-            overlay_fade_on_monitor: false,
+            overlay_fade_mode: OverlayFadeMode::Auto,
+            overlay_fade_on_monitor: None,
             agy_ide_watcher_enabled: true,
             enabled_providers: default_enabled_providers(),
             provider_weights: BTreeMap::new(),
@@ -128,7 +170,18 @@ impl AppConfig {
     /// Load configuration from `path`, returning [`AppConfig::default()`] if the file does not exist.
     pub fn load_from(path: &Path) -> Result<Self, CoreError> {
         match fs::read_to_string(path) {
-            Ok(raw) => Ok(toml::from_str(&raw)?),
+            Ok(raw) => {
+                let mut cfg: Self = toml::from_str(&raw)?;
+                if cfg.overlay_fade_on_monitor == Some(true)
+                    && toml::from_str::<toml::Table>(&raw)
+                        .ok()
+                        .is_some_and(|t| !t.contains_key("overlay_fade_mode"))
+                {
+                    cfg.overlay_fade_mode = OverlayFadeMode::Monitor;
+                }
+                cfg.overlay_fade_on_monitor = None;
+                Ok(cfg)
+            }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(err) => Err(CoreError::Io(err)),
         }
@@ -215,7 +268,7 @@ mod tests {
         let default_cfg = AppConfig::load_from(&cfg_path).unwrap();
         assert_eq!(default_cfg, AppConfig::default());
         assert!(default_cfg.auto_refresh_on_reset);
-        assert!(!default_cfg.overlay_fade_on_monitor);
+        assert_eq!(default_cfg.overlay_fade_mode, OverlayFadeMode::Auto);
         assert!(default_cfg.agy_ide_watcher_enabled);
         assert_eq!(default_cfg.pacing_mode, PacingMode::Linear);
         assert_eq!(default_cfg.window, WindowStateConfig::default());
@@ -224,7 +277,7 @@ mod tests {
             port: 48000,
             allowed_origins: vec!["http://localhost:5173".to_string()],
             auto_refresh_on_reset: false,
-            overlay_fade_on_monitor: true,
+            overlay_fade_mode: OverlayFadeMode::Monitor,
             agy_ide_watcher_enabled: false,
             pacing_mode: PacingMode::Smart,
             window: WindowStateConfig {
@@ -256,7 +309,7 @@ mod tests {
 
         let loaded = AppConfig::load_from(&cfg_path).unwrap();
         assert!(loaded.auto_refresh_on_reset);
-        assert!(!loaded.overlay_fade_on_monitor);
+        assert_eq!(loaded.overlay_fade_mode, OverlayFadeMode::Auto);
         assert!(loaded.agy_ide_watcher_enabled);
         assert_eq!(
             loaded.effective_enabled_providers(),
@@ -289,5 +342,32 @@ mod tests {
         assert_eq!(loaded.enabled_providers, vec![ProviderId::Codex]);
         assert!(!loaded.agy_ide_watcher_enabled);
         assert!(!loaded.window.visible);
+    }
+
+    #[test]
+    fn migrates_legacy_overlay_fade_on_monitor_flag() {
+        let dir = tempdir().unwrap();
+
+        let legacy_true = dir.path().join("legacy_true.toml");
+        fs::write(&legacy_true, "overlay_fade_on_monitor = true\n").unwrap();
+        let cfg_true = AppConfig::load_from(&legacy_true).unwrap();
+        assert_eq!(cfg_true.overlay_fade_mode, OverlayFadeMode::Monitor);
+        assert_eq!(cfg_true.overlay_fade_on_monitor, None);
+
+        let legacy_false = dir.path().join("legacy_false.toml");
+        fs::write(&legacy_false, "overlay_fade_on_monitor = false\n").unwrap();
+        let cfg_false = AppConfig::load_from(&legacy_false).unwrap();
+        assert_eq!(cfg_false.overlay_fade_mode, OverlayFadeMode::Auto);
+        assert_eq!(cfg_false.overlay_fade_on_monitor, None);
+
+        let explicit_auto = dir.path().join("explicit_auto.toml");
+        fs::write(
+            &explicit_auto,
+            "overlay_fade_mode = \"auto\"\noverlay_fade_on_monitor = true\n",
+        )
+        .unwrap();
+        let cfg_explicit = AppConfig::load_from(&explicit_auto).unwrap();
+        assert_eq!(cfg_explicit.overlay_fade_mode, OverlayFadeMode::Auto);
+        assert_eq!(cfg_explicit.overlay_fade_on_monitor, None);
     }
 }

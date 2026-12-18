@@ -26,7 +26,7 @@
   let enabledProviders = ["claude", "codex", "agy"];
   let pacingMode = "linear";
   let autoRefreshOnReset = true;
-  let overlayFadeOnMonitor = false;
+  let overlayFadeMode = "auto";
 
   const providersEl = document.getElementById("providers");
   const topbarEl = document.querySelector(".topbar");
@@ -43,7 +43,7 @@
   const settingsMsgEl = document.getElementById("settings-msg");
   const enableAllHooksBtn = document.getElementById("enable-all-hooks-btn");
   const settingRingBtn = document.getElementById("setting-ring-mode");
-  const settingFadeBtn = document.getElementById("setting-fade-monitor");
+  const fadeModeButtons = Array.from(document.querySelectorAll("[data-fade-mode]"));
   const settingAgy3pBtn = document.getElementById("setting-agy-3p");
   const settingAutoRefreshBtn = document.getElementById("setting-auto-refresh");
   const settingPacingBtn = document.getElementById("setting-pacing-mode");
@@ -374,9 +374,14 @@
     setSwitchUi(settingAgy3pBtn, showAgyThirdParty);
   }
 
-  function applyOverlayFadeModeUi(enabled) {
-    overlayFadeOnMonitor = Boolean(enabled);
-    setSwitchUi(settingFadeBtn, overlayFadeOnMonitor);
+  function applyOverlayFadeModeUi(mode) {
+    const normalized = mode === "monitor" || mode === "hover" ? mode : "auto";
+    overlayFadeMode = normalized;
+    for (const btn of fadeModeButtons) {
+      const active = btn.dataset.fadeMode === normalized;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    }
   }
 
   function applyPacingModeUi(mode) {
@@ -997,10 +1002,10 @@
         applyAutoRefreshUi(true);
       }
       try {
-        const fadeMonitor = await invoke("get_overlay_fade_on_monitor");
-        applyOverlayFadeModeUi(fadeMonitor);
+        const fadeMode = await invoke("get_overlay_fade_mode");
+        applyOverlayFadeModeUi(fadeMode);
       } catch {
-        applyOverlayFadeModeUi(false);
+        applyOverlayFadeModeUi("auto");
       }
       try {
         const providersList = await invoke("get_enabled_providers");
@@ -1022,7 +1027,7 @@
       }
     } else {
       applyAutoRefreshUi(true);
-      applyOverlayFadeModeUi(false);
+      applyOverlayFadeModeUi("auto");
       renderEnabledProvidersUi(enabledProviders);
       applyPacingModeUi("linear");
     }
@@ -1041,15 +1046,6 @@
       const tauriInvoke = window.__TAURI__?.core?.invoke;
       if (tauriInvoke) {
         void tauriInvoke("set_ring_mode", { enabled: next });
-      }
-    };
-
-    const toggleFadeMonitor = () => {
-      const next = !overlayFadeOnMonitor;
-      applyOverlayFadeModeUi(next);
-      const tauriInvoke = window.__TAURI__?.core?.invoke;
-      if (tauriInvoke) {
-        void tauriInvoke("set_overlay_fade_on_monitor", { enabled: next });
       }
     };
 
@@ -1075,7 +1071,24 @@
 
     viewBtn.addEventListener("click", toggleRingMode);
     if (settingRingBtn) settingRingBtn.addEventListener("click", toggleRingMode);
-    if (settingFadeBtn) settingFadeBtn.addEventListener("click", toggleFadeMonitor);
+    for (const btn of fadeModeButtons) {
+      btn.addEventListener("click", async () => {
+        const mode = btn.dataset.fadeMode || "auto";
+        applyOverlayFadeModeUi(mode);
+        const tauriInvoke = window.__TAURI__?.core?.invoke;
+        if (!tauriInvoke) return;
+        for (const b of fadeModeButtons) b.disabled = true;
+        showSettingsMsg(null);
+        try {
+          const saved = await tauriInvoke("set_overlay_fade_mode", { mode });
+          applyOverlayFadeModeUi(saved);
+        } catch (err) {
+          showSettingsMsg(String(err), true);
+        } finally {
+          for (const b of fadeModeButtons) b.disabled = false;
+        }
+      });
+    }
     if (settingAgy3pBtn) settingAgy3pBtn.addEventListener("click", toggleAgyThirdParty);
     if (settingAutoRefreshBtn) settingAutoRefreshBtn.addEventListener("click", toggleAutoRefresh);
     if (settingPacingBtn) {
@@ -1289,7 +1302,7 @@
         applyAutoRefreshUi(Boolean(evt.payload));
       });
       await listen("overlay-fade-mode-changed", (evt) => {
-        applyOverlayFadeModeUi(Boolean(evt.payload));
+        applyOverlayFadeModeUi(evt.payload);
       });
       await listen("enabled-providers-changed", async (evt) => {
         renderEnabledProvidersUi(evt.payload);
